@@ -35,6 +35,14 @@ jobs:
           node test/exe.mjs "$dir\ExcelLocal.exe"; if ($LASTEXITCODE) { exit 1 }
           Start-Process (Get-Item "$dir\Uninstall*.exe").FullName -ArgumentList '/S', "_?=$dir" -Wait
           if (Test-Path $key) { throw '제거 뒤에도 우클릭 메뉴가 남음' }
+      - name: 자동 업데이트 검증 (옛 버전 → 공개된 최신 버전)
+        shell: pwsh
+        run: |
+          npx electron-builder --win nsis --publish never "-c.extraMetadata.version=0.0.1" "-c.directories.output=release-old"
+          if ($LASTEXITCODE) { exit 1 }
+          $dir = "$env:RUNNER_TEMP\ExcelLocalOld"
+          Start-Process (Get-Item release-old/ExcelLocal-Setup-0.0.1.exe).FullName -ArgumentList '/S', "/D=$dir" -Wait
+          node test/update.mjs "$dir\ExcelLocal.exe"; if ($LASTEXITCODE) { exit 1 }
       - uses: actions/upload-artifact@v4
         with: { name: ExcelLocal-Windows, path: release/*.exe, if-no-files-found: error }
   release:

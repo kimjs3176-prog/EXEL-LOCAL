@@ -59,3 +59,4 @@ body.simple .adv{display:none!important}body:not(.simple) .morebtn{display:none}
 .args{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:4px 16px}.args .field:has(.checks){grid-column:1/-1}.args .field input{width:100%}.formula{width:100%;border:1px solid #b9c4c1;border-radius:4px;padding:8px;resize:vertical;font-size:14px}.chips.click button{padding:2px 9px;background:var(--acc2);border-color:#c7ddd5}
 .steps{margin:0 0 14px;padding-left:20px}.steps li{margin:3px 0}.filebox{border:1px dashed #b9cbc5;border-radius:6px;padding:12px;text-align:center}.filebox p{margin:0 0 8px}
 @media(max-width:900px){.starts{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.note[hidden]{display:none}.note.upd{background:var(--acc2);color:#0f4a3b;border-bottom-color:#c7ddd5;align-items:center;gap:8px}

@@ -1,6 +1,6 @@
 // 데스크톱 본체. 화면은 ExcelLocal.html 그대로이고, 여기서는 파일 입출력과 창 관리만 맡는다.
 const { app, BrowserWindow, dialog, ipcMain, session, shell, Menu } = require('electron');
-const fs = require('node:fs/promises'), fss = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+const fs = require('node:fs/promises'), fss = require('node:fs'), path = require('node:path'), crypto = require('node:crypto'), { spawn } = require('node:child_process'), { createUpdater } = require('./updater.cjs');
 
 if (process.env.EXCEL_LOCAL_DATA) app.setPath('userData', process.env.EXCEL_LOCAL_DATA);
 // 화면 쪽 차단(CSP)과 별개로 브라우저 엔진 자체의 통신도 막는다.
@@ -75,7 +75,25 @@ const ID = /^[a-z0-9-]{1,60}$/;
 let prefsJob = Promise.resolve();
 handle('savePrefs', v => { if (!v || typeof v !== 'object' || JSON.stringify(v).length > 2e6) throw new Error('저장할 수 없는 설정입니다.'); const p = prefsJob.catch(() => {}).then(() => writeJson(dir('prefs.json'), v)); prefsJob = p; return p; });
 ipcMain.on('prefs', e => { e.returnValue = e.senderFrame === win?.webContents.mainFrame ? readJson(dir('prefs.json'), {}) : {}; });
-handle('settings', async v => { const s = { recovery: true, ...readJson(dir('settings.json'), {}) }; if (v) { s.recovery = !!v.recovery; await writeJson(dir('settings.json'), s); if (!s.recovery) await fs.rm(dir('recovery'), { recursive: true, force: true }); } return s; });
+const settings = () => ({ recovery: true, update: true, ...readJson(dir('settings.json'), {}) });
+handle('settings', async v => { const s = settings(); if (v) { for (const k of ['recovery', 'update']) if (typeof v[k] === 'boolean') s[k] = v[k]; await writeJson(dir('settings.json'), s); if (!s.recovery) await fs.rm(dir('recovery'), { recursive: true, force: true }); if (v.update) updater.check(); } return s; });
+
+/* ----- 자동 업데이트 ----- */
+// 개발 중(포장 전)에만 시험용 주소를 쓸 수 있다. 배포본은 updater.cjs의 GitHub 주소로 고정된다.
+const fake = !app.isPackaged && process.env.EXCEL_LOCAL_UPDATE ? JSON.parse(process.env.EXCEL_LOCAL_UPDATE) : null;
+const portable = process.env.PORTABLE_EXECUTABLE_DIR, exeDir = path.dirname(process.execPath);
+const kind = fake ? fake.kind : !app.isPackaged || process.platform !== 'win32' ? null : portable ? 'portable' : fss.existsSync(path.join(exeDir, 'Uninstall ExcelLocal.exe')) ? 'setup' : null;
+const updater = createUpdater({
+  version: app.getVersion(), kind, dir: dir('update'), beside: portable || dir(), ...(fake && { base: fake.base, ok: u => u.hostname === '127.0.0.1' }),
+  notify: s => { if (win && ready) win.webContents.send('update', s); },
+  run: (file, again) => { const args = ['--updated', '/S', ...(again ? ['--force-run'] : [])]; if (fake) return fss.writeFileSync(dir('ran.json'), JSON.stringify([path.basename(file), ...args])); spawn(file, args, { detached: true, stdio: 'ignore' }).on('error', () => {}).unref(); }
+});
+let ending = false; // Windows가 종료되는 중에는 설치를 시작하지 않는다
+handle('about', () => ({ version: app.getVersion(), kind, state: updater.state }));
+handle('checkUpdate', () => updater.check());
+handle('applyUpdate', async () => { if (kind === 'portable') { const s = await updater.fetchPortable(); if (s.state === 'saved' && !fake) shell.showItemInFolder(s.file); return; } updater.apply(); setImmediate(() => win?.close()); });
+app.on('quit', () => { try { if (!ending) updater.finish(settings().update); } catch {} });
+const autoCheck = () => { if (kind && settings().update && !['ready', 'available', 'saved'].includes(updater.state.state)) updater.check(); };
 handle('keep', async (id, name, data) => { if (!ID.test(id)) throw new Error('잘못된 이름'); await fs.mkdir(dir('recovery'), { recursive: true }); await writeAtomic(dir('recovery', id + '.xlsx'), Buffer.from(data)); await writeJson(dir('recovery', id + '.json'), { name: String(name), at: Date.now() }); });
 handle('drop', async id => { if (!ID.test(id)) throw new Error('잘못된 이름'); for (const x of ['.json', '.xlsx']) await fs.rm(dir('recovery', id + x), { force: true }); });
 handle('recovery', async () => {
@@ -98,7 +116,8 @@ function create() {
   const wc = win.webContents;
   wc.setWindowOpenHandler(() => ({ action: 'deny' }));
   wc.on('will-navigate', e => e.preventDefault());
-  wc.on('will-prevent-unload', e => { if (dialog.showMessageBoxSync(win, { type: 'warning', title: '엑셀 로컬', message: '저장하지 않은 변경이 있습니다.', detail: '저장하지 않고 닫을까요?', buttons: ['돌아가기', '저장 안 하고 닫기'], defaultId: 0, cancelId: 0, noLink: true }) === 1) e.preventDefault(); });
+  wc.on('will-prevent-unload', e => { if (dialog.showMessageBoxSync(win, { type: 'warning', title: '엑셀 로컬', message: '저장하지 않은 변경이 있습니다.', detail: '저장하지 않고 닫을까요?', buttons: ['돌아가기', '저장 안 하고 닫기'], defaultId: 0, cancelId: 0, noLink: true }) === 1) e.preventDefault(); else updater.cancel(); });
+  win.on('session-end', () => { ending = true; });
   wc.on('render-process-gone', (_, d) => { if (d.reason !== 'clean-exit') { ready = false; dialog.showErrorBox('엑셀 로컬', '화면이 예기치 않게 종료되어 다시 엽니다. 자동 보관된 작업이 있으면 복구할 수 있습니다.'); wc.reload(); } });
   win.on('close', () => { try { const s = win.getNormalBounds(); fss.mkdirSync(dir(), { recursive: true }); fss.writeFileSync(dir('window.json'), JSON.stringify({ width: s.width, height: s.height, max: win.isMaximized() })); } catch {} });
   win.on('closed', () => { win = null; ready = false; });
@@ -117,6 +136,7 @@ else {
     s.on('will-download', e => e.preventDefault());
     queue.push(...fromArgs(app.isPackaged ? process.argv : process.argv.slice(1), process.cwd()));
     create();
+    setTimeout(autoCheck, fake ? 500 : 5000); setInterval(autoCheck, 6 * 3600e3).unref();
   });
   app.on('window-all-closed', () => app.quit());
 }
