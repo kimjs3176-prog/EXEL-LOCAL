@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 const req = createRequire(import.meta.url);
 let pw; try { pw = await import('playwright'); } catch { pw = createRequire('/')('playwright'); }
 const { _electron, chromium } = pw.default || pw;
@@ -38,6 +39,11 @@ if (process.env.SHOTS) { await mkdir(process.env.SHOTS, { recursive: true }); aw
 const gone = new Promise(r => a.process().once('exit', r)); await a.evaluate(() => process.kill(process.pid, 'SIGKILL')).catch(() => {}); a.process().kill('SIGKILL'); await gone;
 [a, p] = await run(); await p.click('dialog footer >> text=복구하기'); await opened(p, 1); assert.equal(await p.evaluate(() => app.book.sheets[0].get(1, 1).v), 77); console.log('통과 비정상 종료 복구');
 const h = path.join(dir, '복구본.xlsx'); await pick(a, h); await p.keyboard.press('Control+s'); await p.waitForFunction(() => !app.book.dirty && !app.saving); assert.equal(await val(h, 'B2'), 77); assert.equal((await readdir(path.join(data, 'recovery'))).length, 0);
+// 저장하면 매크로가 사라지는 파일은 원본에 바로 쓰지 않는다
+const m = await xlsx('매크로.xlsx', 3), z = await JSZip.loadAsync(await readFile(m)); z.file('xl/vbaProject.bin', 'x'); await writeFile(m, await z.generateAsync({ type: 'nodebuffer' })); const before = await readFile(m);
+await a.evaluate(({ dialog }, f) => { dialog.showOpenDialog = async () => ({ filePaths: [f] }); dialog.showSaveDialog = async (_, o) => { globalThis.offered = o.defaultPath; return { canceled: true }; }; }, m);
+await p.keyboard.press('Control+o'); await opened(p, 2); await edit(p, 'B2', '9'); await p.keyboard.press('Control+s'); await p.waitForFunction(() => !app.saving);
+assert.equal(path.basename(await a.evaluate(() => globalThis.offered)), '매크로_수정.xlsx'); assert.ok(before.equals(await readFile(m))); await p.evaluate(async () => { app.book.dirty = false; await app.close(app.book); }); await opened(p, 1); console.log('통과 매크로 파일 원본 보호');
 await edit(p, 'B2', '5'); await a.evaluate(({ dialog, BrowserWindow }) => { globalThis.asked = 0; dialog.showMessageBoxSync = () => { globalThis.asked++; return 0; }; BrowserWindow.getAllWindows()[0].close(); }); await p.waitForTimeout(500); assert.equal(await a.evaluate(() => globalThis.asked), 1); assert.equal(await p.evaluate(() => app.books.length), 1); console.log('통과 닫을 때 저장 확인');
 await p.evaluate(async () => { app.book.dirty = false; await app.close(app.book); }); await p.waitForSelector('.recent button'); assert.ok((await p.textContent('.recent')).includes('신청 현황.xlsx')); if (process.env.SHOTS) await p.screenshot({ path: path.join(process.env.SHOTS, 'exe-start.png') }); console.log('통과 최근 파일');
 await a.close(); assert.deepEqual(errors, []); console.log('데스크톱 검증 완료', EXE || '(소스)');
