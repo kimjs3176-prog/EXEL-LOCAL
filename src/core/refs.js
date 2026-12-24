@@ -116,3 +116,9 @@ export function shiftFormula(f, hostSheet, targetSheet, axis, at, n) {
 }
 const quote = n => /^[\p{L}_][\p{L}\p{N}_]*$/u.test(n) && !/^[A-Z]{1,3}\d+$/i.test(n) ? n : `'${n.replace(/'/g, "''")}'`;
 export const renameSheetIn = (f, from, to) => mapRefs(f, t => t.sheet != null && t.sheet.toLowerCase() === from.toLowerCase() ? { ...t, sheet: to, raw: quote(to) + '!' } : t);
+
+// 2010년 이후 추가된 함수는 파일 안에서 _xlfn. 접두어가 있어야 엑셀이 알아본다
+const XLFN = new Set('IFNA IFS SWITCH CONCAT TEXTJOIN MAXIFS MINIFS XLOOKUP XMATCH DAYS STDEV.S STDEV.P VAR.S VAR.P RANK.EQ RANK.AVG PERCENTILE.INC PERCENTILE.EXC QUARTILE.INC MODE.SNGL NUMBERVALUE ISFORMULA FORMULATEXT ISOWEEKNUM LET UNIQUE SEQUENCE SORTBY TEXTBEFORE TEXTAFTER TEXTSPLIT VSTACK HSTACK TOCOL TOROW TAKE DROP CEILING.MATH FLOOR.MATH'.split(' '));
+const XLWS = new Set(['FILTER', 'SORT']);
+export const toFile = f => !/\p{L}\s*\(/u.test(f) ? f : (() => { const t = tokenize(f); return t.map((x, i) => { if (x.t !== 'name' || t[i + 1]?.x !== '(') return x.x; const u = x.x.toUpperCase(); return XLFN.has(u) ? '_xlfn.' + u : XLWS.has(u) ? '_xlfn._xlws.' + u : x.x; }).join(''); })();
+export const fromFile = f => f.includes('_xl') ? tokenize(f).map(x => x.t === 'name' ? x.x.replace(/^_xlfn\.(_xlws\.)?/i, '') : x.x).join('') : f;

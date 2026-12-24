@@ -7,11 +7,14 @@ import { addr, rangeAddr, colName, MAX_R, MAX_C, parseRange } from '../core/refs
 import { display, editText, plain, parseInput } from '../core/value.js';
 import { detectHeader } from '../core/table.js';
 import { FUNCTIONS } from '../core/formula.js';
+import { store } from './store.js';
 import { samples } from './samples.js';
 
 /** EXE로 실행할 때만 존재한다(electron/preload.cjs). 웹 버전에서는 undefined */
 const native = window.native;
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+const TOOLS = [['자료 점검', '오류·빈칸·중복 확인', 'inspect'], ['중복 찾기', '같거나 비슷한 자료', 'dedupe'], ['집계표', '항목별 합계·건수', 'aggregate'], ['데이터 정리', '공백·날짜·번호 형식', 'clean'], ['시트 나누기', '값별로 시트·파일', 'split']];
+const STARTS = [['lookup', '다른 파일에서 값 찾아 채우기', '이름이 조금 달라도 찾습니다'], ['compare', '두 파일이 맞는지 비교하기', '다른 칸과 빠진 자료를 찾습니다'], ['merge', '여러 파일을 하나로 합치기', '열 순서가 달라도 됩니다'], ['batch', '모든 행에 한 번에 계산하기', '더하기, 비율, 날짜, 등급 등'], ['inspect', '잘못된 자료 찾기', '오류, 빈칸, 중복, 형식 확인']];
 class App {
   constructor() {
     this.books = []; this.book = null; this.tools = new Tools(this);
@@ -22,20 +25,25 @@ class App {
     this.undoB = b('↶', '실행 취소 (Ctrl+Z)', () => this.undo()); this.redoB = b('↷', '다시 실행 (Ctrl+Y)', () => this.redo());
     this.undoB.setAttribute('aria-label', '실행 취소'); this.redoB.setAttribute('aria-label', '다시 실행');
     const color = (t, label, fn, colors) => b(t, label, need(() => { const r = event.target.getBoundingClientRect(); menu(r.left, r.bottom + 4, [h('div.swatches', colors.map(c => h('button', { title: c ? '#' + c : '없음', 'aria-label': c || '없음', style: { background: c ? '#' + c : '#fff' }, onclick: () => { closeMenus(); fn(c); this.grid.focus(); } }, c ? '' : '×')))]); }));
+    const adv = fn => (...a) => { const el = fn(...a); el.classList.add('adv'); return el; };
+    this.modeB = b('', '', () => this.setSimple(!store.get('simple', true)));
     this.name = h('input.addr', { 'aria-label': '셀 주소', title: '주소를 입력하고 Enter를 누르면 이동합니다', onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); const q = parseRange(e.target.value); if (q && this.sheet && q.r2 < MAX_R && q.c2 < MAX_C) this.grid.selectRange(q.r1, q.c1, q.r2, q.c2); else toast('셀 주소를 확인하세요 (예: B12)', 'error'); this.grid.focus(); } } });
     this.fx = h('input.fx', { 'aria-label': '수식 입력줄', spellcheck: false, onfocus: () => { if (this.sheet && !this.grid.editing) { const { ar, ac } = this.grid.sel; this.grid.editing = { r: ar, c: ac, sheet: this.sheet, book: this.book, keep: true }; this.grid.ta.value = this.fx.value; this.grid.draw(); } }, oninput: () => { this.grid.ta.value = this.fx.value; this.grid._placeInput(); }, onkeydown: e => { if (e.isComposing) return; if (e.key === 'Enter') { e.preventDefault(); this.grid.commit(); this.grid.focus(); this.grid.step(1, 0); } else if (e.key === 'Escape') { this.grid.cancel(); this.grid.focus(); } } });
     this.fmtSel = h('select', { 'aria-label': '표시 형식', title: '표시 형식', onchange: e => { const f = e.target.value; e.target.selectedIndex = 0; need(() => this.grid.style('표시 형식', s => { const { numFmt, ...o } = s; return f === 'General' ? o : { ...o, numFmt: f }; }))(); this.grid.focus(); } }, [['', '표시 형식'], ['General', '일반'], ['#,##0', '1,234'], ['#,##0.00', '1,234.00'], ['0%', '12%'], ['0.0%', '12.3%'], ['yyyy-mm-dd', '2024-01-05'], ['yyyy"년" m"월" d"일"', '2024년 1월 5일'], ['@', '텍스트']].map(([v, t]) => h('option', { value: v }, t)));
+    this.fmtSel.classList.add('adv');
     this.side = h('nav.side', { 'aria-label': '열린 파일' }); this.main = h('div.gridbox'); this.tabs = h('div.sheettabs'); this.status = h('div.status'); this.msg = h('span'); this.note = h('div.note', { hidden: true });
     document.body.append(h('header.top', h('div.bar',
-      h('strong.brand', '엑셀 로컬'), b('열기', '엑셀·CSV 파일 열기 (Ctrl+O)', () => this.pick(), '.primary'), b('새 문서', '빈 문서', () => { const k = new Book('새 문서.xlsx'); k.addSheet('Sheet1'); this.addBook(k); }), b('저장', '엑셀 파일로 저장 (Ctrl+S)', need(() => this.save())), native && b('다른 이름으로', '다른 이름으로 저장 (Ctrl+Shift+S)', need(() => this.save(true))), b('CSV', '현재 시트를 CSV로 저장', need(() => this.saveBlob(this.sheet.name + '.csv', toCSV(this.sheet), 'text/csv'))), h('i'),
-      this.undoB, this.redoB, h('i'), b(h('b', '가'), '굵게 (Ctrl+B)', need(() => this.bold())), color('채우기', '배경색', c => this.grid.style('배경색', ({ fill, ...s }) => c ? { ...s, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + c } } } : s), ['', 'FFF2B3', 'FAD7D0', 'D5EBD8', 'D3E4F5', 'E5DDF3', 'E3E6E8', 'F2A65A', 'E4675A', '58A87A', '4B8ECB']), color('글자색', '글자색', c => this.grid.style('글자색', s => { const { color, ...f } = s.font || {}; return { ...s, font: c ? { ...f, color: { argb: 'FF' + c } } : f }; }), ['', '000000', 'C0392B', '1F6FB2', '1E7B4B', '7A4FB0', '7F8C8D']), this.fmtSel, b('병합', '선택한 칸 병합/해제', need(() => this.mergeCells())), h('i'),
-      b('오름차순', '선택한 열 기준 오름차순 정렬', need(() => this.sort(false))), b('내림차순', '선택한 열 기준 내림차순 정렬', need(() => this.sort(true))), b('필터', '머리글에 필터 켜기/끄기', need(() => this.toggleFilter())), b('틀 고정', '선택한 칸의 위·왼쪽 고정', need(() => this.freeze())), b('찾기', '찾기·바꾸기 (Ctrl+F)', need(() => this.find())), h('span.sp'), b('도움말', '사용법', () => this.help())),
-      h('div.tools', { role: 'toolbar', 'aria-label': '업무 도구' }, tool('값 가져오기', '다른 표에서 찾아 채우기', 'lookup'), tool('교차 검증', '여러 표의 차이 찾기', 'compare'), tool('시트 합치기', '여러 파일을 한 표로', 'merge'), tool('중복 찾기', '같거나 비슷한 자료', 'dedupe'), tool('집계표', '항목별 합계·건수', 'aggregate'), tool('데이터 정리', '공백·날짜·번호 형식', 'clean'), tool('시트 나누기', '값별로 시트·파일', 'split')),
+      h('strong.brand', '엑셀 로컬'), b('열기', '엑셀·CSV 파일 열기 (Ctrl+O)', () => this.pick(), '.primary'), adv(b)('새 문서', '빈 문서', () => { const k = new Book('새 문서.xlsx'); k.addSheet('Sheet1'); this.addBook(k); }), b('저장', '엑셀 파일로 저장 (Ctrl+S)', need(() => this.save())), native && adv(b)('다른 이름으로', '다른 이름으로 저장 (Ctrl+Shift+S)', need(() => this.save(true))), adv(b)('CSV', '현재 시트를 CSV로 저장', need(() => this.saveBlob(this.sheet.name + '.csv', toCSV(this.sheet), 'text/csv'))), h('i'),
+      this.undoB, this.redoB, h('i.adv'), adv(b)(h('b', '가'), '굵게 (Ctrl+B)', need(() => this.bold())), adv(color)('채우기', '배경색', c => this.grid.style('배경색', ({ fill, ...s }) => c ? { ...s, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + c } } } : s), ['', 'FFF2B3', 'FAD7D0', 'D5EBD8', 'D3E4F5', 'E5DDF3', 'E3E6E8', 'F2A65A', 'E4675A', '58A87A', '4B8ECB']), adv(color)('글자색', '글자색', c => this.grid.style('글자색', s => { const { color, ...f } = s.font || {}; return { ...s, font: c ? { ...f, color: { argb: 'FF' + c } } : f }; }), ['', '000000', 'C0392B', '1F6FB2', '1E7B4B', '7A4FB0', '7F8C8D']), this.fmtSel, adv(b)('병합', '선택한 칸 병합/해제', need(() => this.mergeCells())), h('i'),
+      b('오름차순', '선택한 열 기준 오름차순 정렬', need(() => this.sort(false))), b('내림차순', '선택한 열 기준 내림차순 정렬', need(() => this.sort(true))), b('필터', '머리글에 필터 켜기/끄기', need(() => this.toggleFilter())), adv(b)('틀 고정', '선택한 칸의 위·왼쪽 고정', need(() => this.freeze())), b('찾기', '찾기·바꾸기 (Ctrl+F)', need(() => this.find())), h('span.sp'), this.modeB, b('도움말', '사용법', () => this.help())),
+      h('div.tools', { role: 'toolbar', 'aria-label': '업무 도구' }, tool('값 가져오기', '다른 표에서 찾아 채우기', 'lookup'), tool('교차 검증', '여러 표의 차이 찾기', 'compare'), tool('시트 합치기', '여러 파일을 한 표로', 'merge'), tool('일괄 계산', '모든 행에 함수 적용', 'batch'),
+        TOOLS.map(([t, d, k]) => adv(tool)(t, d, k)), h('button.morebtn', { type: 'button', title: '다른 업무 도구', onclick: e => { this.grid.commit(); const r = e.currentTarget.getBoundingClientRect(); menu(r.left, r.bottom + 4, TOOLS.map(([t, d, k]) => [`${t} — ${d}`, need(() => T[k]())])); } }, h('b', '더 보기'), h('small', '점검·중복·집계 등'))),
       h('div.fbar', this.name, h('span', '='), this.fx)), h('main', this.side, h('div.work', this.note, this.main, this.tabs)), h('footer.foot', this.msg, h('span.sp'), this.status), this.file);
-    this.welcome = h('div.welcome', h('h1', '엑셀 파일을 여기에 끌어다 놓으세요'), h('p', '여러 파일을 한꺼번에 열 수 있습니다. 파일은 이 컴퓨터 안에서만 처리되며 어디로도 전송되지 않습니다.'), h('div', h('button.primary', { onclick: () => this.pick() }, '파일 열기'), h('button', { onclick: () => samples().forEach((k, i) => this.addBook(k, i === 0)) }, '예제로 둘러보기')), h('small', 'xlsx, xlsm, xls, xlsb, ods, csv, tsv'));
+    this.welcome = h('div.welcome', h('h1', '무엇을 하시겠어요?'), h('div.starts', STARTS.map(([k, t, d]) => h('button', { onclick: () => T.guide(k) }, h('b', t), h('small', d))), h('button', { onclick: () => this.pick() }, h('b', '그냥 파일 열기'), h('small', '보고 고치기'))),
+      h('p', '파일을 여기에 끌어다 놓아도 됩니다. 이 컴퓨터 안에서만 처리되며 어디로도 전송되지 않습니다.'), h('button.link', { onclick: () => samples().forEach((k, i) => this.addBook(k, i === 0)) }, '예제로 둘러보기'));
     this.main.append(this.welcome);
     this.grid = new Grid(this.main, { select: () => this.onSelect(), change: () => this.changed(), editing: v => { if (document.activeElement !== this.fx) this.fx.value = v; }, copied: t => { this.msg.textContent = t || ''; }, context: (x, y, k) => this.context(x, y, k), filterMenu: (c, r) => this.filterMenu(c, r) });
-    this.grid.sc.hidden = true; this.paint();
+    this.grid.sc.hidden = true; this.setSimple(store.get('simple', true)); this.paint();
     addEventListener('keydown', e => this.key(e));
     addEventListener('beforeunload', e => { this.grid.commit(); if (this.books.some(k => k.dirty)) e.preventDefault(); });
     addEventListener('dragover', e => { e.preventDefault(); if (e.dataTransfer.types.includes('Files')) document.body.classList.add('drop'); });
@@ -44,6 +52,9 @@ class App {
     if (native) this.desktop();
   }
   get sheet() { return this.grid.sheet; }
+
+  /** 간편 화면: 자주 쓰는 기능만 보이기. 선택은 다음 실행에도 유지된다 */
+  setSimple(on) { store.set('simple', on); document.body.classList.toggle('simple', on); this.modeB.textContent = on ? '전체 기능 보기' : '간편하게 보기'; this.modeB.title = on ? '서식·병합 등 모든 편집 기능을 표시합니다' : '자주 쓰는 기능만 표시합니다'; if (this.sheet) this.grid.layout(); }
 
   /* ----- 파일 ----- */
   async open(files) {
@@ -108,7 +119,7 @@ class App {
     if (b.undo[b.undo.length - 1] === mark) { b.dirty = false; await this.release(b); }
     this.paint(); this.recents(); toast(`저장했습니다: ${r.path}`);
   }
-  addBook(b, show = true) { let n = b.name, i = 2; while (this.books.some(x => x.name === n)) n = b.name.replace(/(\.[^.]+)?$/, ` (${i++})$1`); b.name = n; this.books.push(b); if (show || !this.book) this.show(b, b.sheets[0]); else this.paint(); }
+  addBook(b, show = true) { let n = b.name, i = 2; while (this.books.some(x => x.name === n)) n = b.name.replace(/(\.[^.]+)?$/, ` (${i++})$1`); b.name = n; this.books.push(b); if (show || !this.book) this.show(b, b.sheets[0]); else this.paint(); this.onbooks?.(); }
   show(b, s) { this.book = b; b.last = s; this.welcome.hidden = true; this.grid.setSheet(b, s); this.paint(); }
   async close(b) {
     if (b.dirty && !(await confirmBox('파일 닫기', `'${b.name}'에 저장하지 않은 변경이 있습니다. 저장하지 않고 닫을까요?`, '저장 안 하고 닫기'))) return;
@@ -233,11 +244,11 @@ class App {
   }
   help() {
     dialog('사용법', h('div.help', h('h3', '이 프로그램은'), h('p', '파일을 이 컴퓨터 안에서만 처리합니다. 서버가 없고, 외부 통신은 보안 정책으로 차단되어 있어 인터넷이 끊긴 PC에서도 똑같이 동작합니다.' + (native ? '' : ' 창을 닫으면 저장하지 않은 내용은 남지 않습니다.')),
-      h('h3', '값 가져오기'), h('p', "VLOOKUP처럼 다른 표에서 값을 찾아 채웁니다. '비슷해도 됨'을 고르면 오타, 띄어쓰기, ㈜·주식회사 차이가 있어도 찾고, 애매한 것은 후보를 보여 주어 직접 고르게 합니다."), h('h3', '교차 검증'), h('p', '기준 표와 여러 파일을 대조해 값이 다른 칸, 한쪽에만 있는 자료, 중복을 찾아 냅니다. 원본 칸은 노란색으로 표시됩니다.'),
+      h('h3', '값 가져오기'), h('p', "VLOOKUP처럼 다른 표에서 값을 찾아 채웁니다. '비슷해도 됨'을 고르면 오타, 띄어쓰기, ㈜·주식회사 차이가 있어도 찾고, 애매한 것은 후보를 보여 주어 직접 고르게 합니다."), h('h3', '일괄 계산'), h('p', '모든 행에 같은 함수를 한 번에 적용합니다. 준비된 계산을 고르거나 [수량]*[단가]처럼 열 이름으로 식을 직접 쓸 수 있고, 여러 시트·파일에도 똑같이 적용합니다. 자주 쓰는 식은 이름을 붙여 저장해 두세요.'), h('h3', '교차 검증'), h('p', '기준 표와 여러 파일을 대조해 값이 다른 칸, 한쪽에만 있는 자료, 중복을 찾아 냅니다. 원본 칸은 노란색으로 표시됩니다.'),
       native && [h('h3', '저장과 보관'), h('p', '저장을 누르면 연 파일에 바로 저장합니다. 덮어쓰기 전 원본은 백업 폴더에 최근 40개까지 남습니다. 차트·매크로처럼 저장본에서 빠지는 내용이 있는 파일은 항상 새 이름으로 저장합니다.'),
         h('div.checks', h('label.check', h('input', { type: 'checkbox', checked: this.settings?.recovery, onchange: async e => { try { this.settings = await native.settings({ recovery: e.target.checked }); for (const b of this.books) b.rid = null; } catch (x) { toast(x.message, 'error'); } } }), '비정상 종료에 대비해 1분마다 이 PC에 임시 보관'), h('button', { onclick: () => native.backups().catch(e => toast(e.message, 'error')) }, '백업 폴더 열기'))],
       h('h3', '단축키'), h('dl', [['Enter / Tab', '아래 / 오른쪽 칸'], ['F2', '칸 내용 고치기'], ['Ctrl+Enter', '선택한 모든 칸에 입력'], ['Alt+Enter', '칸 안에서 줄바꿈'], ['Ctrl+방향키', '자료 끝으로'], ['Ctrl+D', '아래로 채우기'], ['Ctrl+Z / Y', '실행 취소 / 다시 실행'], ['Ctrl+F', '찾기·바꾸기']].map(([a, b]) => [h('dt', a), h('dd', b)])),
-      h('h3', '알아 두세요'), h('ul', ['차트·피벗·매크로가 있는 파일은 그 부분이 저장본에서 빠집니다. 열 때 알려 드립니다.', '010, 00123처럼 0으로 시작하거나 16자리가 넘는 번호는 숫자로 바꾸지 않고 글자로 둡니다.', '행·열 삽입 등 구조 변경은 최근 15번까지 되돌릴 수 있습니다.'].map(x => h('li', x))), h('details', h('summary', `계산할 수 있는 함수 ${FUNCTIONS.length}개`), h('p', FUNCTIONS.join(', ')))), [['닫기', c => c(), 'primary']], { wide: true });
+      h('h3', '알아 두세요'), h('ul', ['차트·피벗·매크로가 있는 파일은 그 부분이 저장본에서 빠집니다. 열 때 알려 드립니다.', '010, 00123처럼 0으로 시작하거나 16자리가 넘는 번호는 숫자로 바꾸지 않고 글자로 둡니다.', '서식, 병합, 틀 고정 같은 기능은 오른쪽 위 전체 기능 보기를 누르면 나옵니다.', '같은 양식의 파일에는 지난번 설정이 자동으로 채워집니다. 열 이름만 기억하고 자료는 저장하지 않습니다.', '행·열 삽입 등 구조 변경은 최근 15번까지 되돌릴 수 있습니다.'].map(x => h('li', x))), h('details', h('summary', `계산할 수 있는 함수 ${FUNCTIONS.length}개`), h('p', FUNCTIONS.join(', ')))), [['닫기', c => c(), 'primary']], { wide: true });
   }
 }
 window.app = new App();

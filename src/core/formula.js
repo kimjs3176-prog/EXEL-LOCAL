@@ -133,6 +133,19 @@ const ifs = (pairs, shape) => {
   for (let r = 0; r < shape.length; r++) for (let c = 0; c < shape[0].length; c++) if (tests.every(([g, t]) => t(g[r][c]))) hit.push([r, c]);
   return hit;
 };
+// 같은 범위를 행마다 다시 훑지 않도록, 단순 일치 조건은 색인으로 찾는다
+function hits(g, crit, ctx) {
+  const a = arr(g), c = one(crit);
+  const plainText = typeof c === 'string' && c !== '' && !/^[<>=]|[*?~]/.test(c) && parseNumber(c) == null && parseDate(c) == null;
+  if (!ctx || (!plainText && typeof c !== 'number')) return ifs([a, c], a);
+  const m = ctx.crit || (ctx.crit = new Map()); let ix = m.get(a);
+  if (!ix) {
+    m.set(a, ix = new Map());
+    const put = (k, v) => { const l = ix.get(k); l ? l.push(v) : ix.set(k, [v]); };
+    a.forEach((row, r) => row.forEach((v, k) => { if (typeof v === 'number') put('n' + v, [r, k]); else if (typeof v === 'string') { put('s' + v.toLowerCase(), [r, k]); const n = parseNumber(v); if (n != null) put('n' + n, [r, k]); } }));
+  }
+  return ix.get(plainText ? 's' + c.toLowerCase() : 'n' + c) || [];
+}
 const pickNums = (hit, rg) => { const o = []; for (const [r, c] of hit) { const v = rg[r]?.[c]; if (typeof v === 'number') o.push(v); else if (v instanceof Err) bad(v); } return o; };
 const avg = a => a.length ? sum(a) / a.length : bad(DIV);
 const lookKey = v => typeof v === 'string' ? 's' + v.toLowerCase() : typeof v + v;
@@ -180,9 +193,9 @@ const F = {
   INT: ([x]) => Math.floor(N(x)), ABS: ([x]) => Math.abs(N(x)), SIGN: ([x]) => Math.sign(N(x)),
   MOD: ([x, y]) => { const b = N(y), a = N(x); return b ? a - b * Math.floor(a / b) : bad(DIV); },
   SQRT: ([x]) => { const n = N(x); return n < 0 ? bad(NUM) : Math.sqrt(n); }, POWER: ([x, y]) => N(x) ** N(y),
-  SUMIF: ([g, c, s]) => { const a = arr(g); if (s && isArr(s) && (s.length !== a.length || s[0].length !== a[0].length)) throw new Unsupported('SUMIF 범위 크기'); return sum(pickNums(ifs([a, c], a), s === undefined ? a : arr(s))); },
+  SUMIF: ([g, c, s], ctx) => { const a = arr(g); if (s && isArr(s) && (s.length !== a.length || s[0].length !== a[0].length)) throw new Unsupported('SUMIF 범위 크기'); return sum(pickNums(hits(a, c, ctx), s === undefined ? a : arr(s))); },
   AVERAGEIF: ([g, c, s]) => { const a = arr(g); return avg(pickNums(ifs([a, c], a), s === undefined ? a : arr(s))); },
-  COUNTIF: ([g, c]) => ifs([g, c], arr(g)).length, COUNTIFS: a => ifs(a, arr(a[0])).length,
+  COUNTIF: ([g, c], ctx) => hits(g, c, ctx).length, COUNTIFS: a => ifs(a, arr(a[0])).length,
   SUMIFS: ([s, ...p]) => sum(pickNums(ifs(p, arr(s)), arr(s))), AVERAGEIFS: ([s, ...p]) => avg(pickNums(ifs(p, arr(s)), arr(s))),
   MAXIFS: ([s, ...p]) => Math.max(0, ...pickNums(ifs(p, arr(s)), arr(s)).sort((x, y) => y - x).slice(0, 1)),
   MINIFS: ([s, ...p]) => pickNums(ifs(p, arr(s)), arr(s)).sort((x, y) => x - y)[0] ?? 0,
@@ -251,6 +264,7 @@ const F = {
 };
 F['RANK.EQ'] = F.RANK;
 const TAKES_ERR = new Set(['ISERROR', 'ISERR', 'ISNA', 'ISBLANK', 'ISNUMBER', 'ISTEXT', 'COUNT', 'COUNTA', 'COUNTIF', 'COUNTIFS', 'COUNTBLANK', 'SUMIF', 'SUMIFS', 'AVERAGEIF', 'AVERAGEIFS', 'INDEX', 'VLOOKUP', 'HLOOKUP', 'MATCH', 'XLOOKUP', 'MAXIFS', 'MINIFS']);
+const SKIPS = new Set(['SUM', 'AVERAGE', 'COUNT', 'MIN', 'MAX', 'MEDIAN', 'PRODUCT', 'STDEV', 'STDEV.S', 'STDEVP', 'STDEV.P', 'LARGE', 'SMALL']);
 export const FUNCTIONS = [...Object.keys(F), 'IF', 'IFS', 'IFERROR', 'IFNA', 'SWITCH', 'CHOOSE', 'ROW', 'COLUMN', 'SUBTOTAL'].sort();
 
 /* ---------- 계산 ---------- */
@@ -318,7 +332,8 @@ function call(n, h, ctx) {
   }
   const f = Object.hasOwn(F, n.n) ? F[n.n] : null;
   if (!f) throw new Unsupported(n.n);
-  const args = a.map((_, i) => TAKES_ERR.has(n.n) ? safe(a[i], h, ctx) : val(i));
+  // 셀 하나짜리 참조도 범위처럼 다뤄 빈칸·글자를 건너뛴다(엑셀과 동일)
+  const args = a.map((_, i) => SKIPS.has(n.n) && a[i].k === 'ref' && a[i].t.kind === 'cell' ? [[val(i)]] : TAKES_ERR.has(n.n) ? safe(a[i], h, ctx) : val(i));
   if (!TAKES_ERR.has(n.n)) for (const v of args) if (v instanceof Err) bad(v);
   return f(args, ctx);
 }

@@ -227,24 +227,11 @@ export class Book {
       node.why = e.message;
     }
   }
-  /** cells가 null이면 값이 없거나 휘발성인 수식, 구조 변경 뒤의 수식 전체를 다시 계산 */
-  recalc(cells, onlyMissing = false) {
-    const g = this.calc || this._graph();
-    const dirty = new Set(), queue = [];
-    const mark = k => { if (!dirty.has(k)) { dirty.add(k); queue.push(k); } };
-    if (cells) for (const { s, r, c } of cells) { this._link(s, r, c, s.get(r, c)); mark(`${s.id}:${r}:${c}`); }
-    for (const n of g.nodes.values()) if (cells ? n.vol : !onlyMissing || n.vol || n.s.get(n.r, n.c)?.v == null) mark(n.k);
-    for (let i = 0; i < queue.length; i++) {
-      const k = queue[i], [sid, r, c] = k.split(':').map(Number);
-      for (const x of g.exact.get(k) || EMPTY) mark(x);
-      for (const e of g.ranges.get(`${sid}:${c}`) || EMPTY) if (r >= e.r1 && r <= e.r2) mark(e.k);
-      for (const e of g.wide.get(sid) || EMPTY) if (r >= e.r1 && r <= e.r2 && c >= e.c1 && c <= e.c2) mark(e.k);
-    }
-    const todo = new Set([...dirty].filter(k => g.nodes.has(k)));
-    if (!todo.size) return;
+  /** 계산에 필요한 값 읽기. todo에 든 셀은 아직 계산 전이므로 먼저 계산하도록 알린다 */
+  _evalCtx(todo) {
     const key = (s, r, c) => `${s.id}:${r}:${c}`;
     const cache = new Map();
-    const ctx = this._ctx({
+    return this._ctx({
       lookup: new Map(), cols: new Map(),
       get: (s, r, c) => { const k = key(s, r, c); if (todo.has(k)) throw new Need([k]); return s.get(r, c)?.v ?? null; },
       range: (q, sub) => {
@@ -269,6 +256,29 @@ export class Book {
         return a;
       }
     });
+  }
+  /** 문서를 바꾸지 않고 수식 결과만 구한다. list: [{r,c,f}] */
+  evalFormulas(sheet, list) {
+    const ctx = this._evalCtx(EMPTY); let why = null;
+    const values = list.map(({ r, c = 0, f }) => { try { return evaluate(parse(f), { sheet, r, c }, ctx); } catch (e) { if (e instanceof Unsupported) { why ||= e.message; return undefined; } throw e; } });
+    return { values, why };
+  }
+  /** cells가 null이면 값이 없거나 휘발성인 수식, 구조 변경 뒤의 수식 전체를 다시 계산 */
+  recalc(cells, onlyMissing = false) {
+    const g = this.calc || this._graph();
+    const dirty = new Set(), queue = [];
+    const mark = k => { if (!dirty.has(k)) { dirty.add(k); queue.push(k); } };
+    if (cells) for (const { s, r, c } of cells) { this._link(s, r, c, s.get(r, c)); mark(`${s.id}:${r}:${c}`); }
+    for (const n of g.nodes.values()) if (cells ? n.vol : !onlyMissing || n.vol || n.s.get(n.r, n.c)?.v == null) mark(n.k);
+    for (let i = 0; i < queue.length; i++) {
+      const k = queue[i], [sid, r, c] = k.split(':').map(Number);
+      for (const x of g.exact.get(k) || EMPTY) mark(x);
+      for (const e of g.ranges.get(`${sid}:${c}`) || EMPTY) if (r >= e.r1 && r <= e.r2) mark(e.k);
+      for (const e of g.wide.get(sid) || EMPTY) if (r >= e.r1 && r <= e.r2 && c >= e.c1 && c <= e.c2) mark(e.k);
+    }
+    const todo = new Set([...dirty].filter(k => g.nodes.has(k)));
+    if (!todo.size) return;
+    const ctx = this._evalCtx(todo);
     const active = new Set();
     const finish = (n, v, u) => {
       const old = n.s.get(n.r, n.c), cell = { ...old, v };
