@@ -30,6 +30,8 @@ export function suggestKey(A, B) {
     const score = (over * p.uniq * q.uniq + (same ? 0.15 : 0)) * (weak ? 0.5 : 1) * (id ? 1.3 : name ? 1.2 : 1);
     if (!best || score > best.score) best = { a: p.x.c, b: q.x.c, score, exact: over >= 0.98 || id };
   }
+  // 법인 표기를 빼야만 같아지는 자료가 있으면 '똑같아야 함'으로는 놓치므로 유사 비교를 권한다
+  if (best?.exact) { const raw = (t, c, n) => t.rows.slice(0, n).map(r => normKey(t.cell(r, c), KEY_OPTS)).filter(Boolean), q = new Set(raw(B, best.b, 5000)), l = [...new Set(raw(A, best.a, 300))], loose = new Set(keys(B, best.b, 5000)); if (l.some(k => !q.has(k)) && keys(A, best.a, 300).filter(k => loose.has(k)).length > raw(A, best.a, 300).filter(k => q.has(k)).length) best.exact = false; }
   return best;
 }
 

@@ -36,8 +36,10 @@ assert.equal(await p.evaluate(() => fetch('https://example.com').then(() => 'ok'
 assert.equal(await a.evaluate(({ net }) => net.fetch('https://example.com').then(() => 'ok', () => 'blocked')), 'blocked'); console.log('통과 임의 경로·외부 통신 차단');
 await edit(p, 'B2', '77'); await p.evaluate(() => app.keepAll(true)); assert.equal((await readdir(path.join(data, 'recovery'))).length, 2);
 if (process.env.SHOTS) { await mkdir(process.env.SHOTS, { recursive: true }); await p.screenshot({ path: path.join(process.env.SHOTS, 'exe-main.png') }); }
+await p.click('.tools button:has-text("일괄 계산")'); await p.click('dialog .tabs >> text=내 계산식'); await p.click('.tile:has-text("직접 만들기")'); await p.fill('.formula', '[값]*2'); await p.click('text=다음에도 쓰게 저장'); await p.fill('dialog[aria-label="내 계산식으로 저장"] input', '두배'); await p.click('dialog[aria-label="내 계산식으로 저장"] footer >> text=저장'); await p.keyboard.press('Escape'); await p.click('text=전체 기능 보기'); await p.waitForTimeout(300);
 const gone = new Promise(r => a.process().once('exit', r)); await a.evaluate(() => process.kill(process.pid, 'SIGKILL')).catch(() => {}); a.process().kill('SIGKILL'); await gone;
 [a, p] = await run(); await p.click('dialog footer >> text=복구하기'); await opened(p, 1); assert.equal(await p.evaluate(() => app.book.sheets[0].get(1, 1).v), 77); console.log('통과 비정상 종료 복구');
+assert.deepEqual(await p.evaluate(() => [document.body.classList.contains('simple'), native.prefs().formulas]), [false, [{ name: '두배', f: '[값]*2' }]]); console.log('통과 화면 설정·내 계산식 유지');
 const h = path.join(dir, '복구본.xlsx'); await pick(a, h); await p.keyboard.press('Control+s'); await p.waitForFunction(() => !app.book.dirty && !app.saving); assert.equal(await val(h, 'B2'), 77); assert.equal((await readdir(path.join(data, 'recovery'))).length, 0);
 // 저장하면 매크로가 사라지는 파일은 원본에 바로 쓰지 않는다
 const m = await xlsx('매크로.xlsx', 3), z = await JSZip.loadAsync(await readFile(m)); z.file('xl/vbaProject.bin', 'x'); await writeFile(m, await z.generateAsync({ type: 'nodebuffer' })); const before = await readFile(m);

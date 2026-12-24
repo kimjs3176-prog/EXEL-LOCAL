@@ -71,6 +71,10 @@ handle('backups', async () => { await fs.mkdir(dir('backup'), { recursive: true 
 
 /* ----- 비정상 종료 복구 ----- */
 const ID = /^[a-z0-9-]{1,60}$/;
+// 화면 설정·계산식. 브라우저 저장소는 비정상 종료 때 사라질 수 있어 파일에 차례대로 쓴다
+let prefsJob = Promise.resolve();
+handle('savePrefs', v => { if (!v || typeof v !== 'object' || JSON.stringify(v).length > 2e6) throw new Error('저장할 수 없는 설정입니다.'); const p = prefsJob.catch(() => {}).then(() => writeJson(dir('prefs.json'), v)); prefsJob = p; return p; });
+ipcMain.on('prefs', e => { e.returnValue = e.senderFrame === win?.webContents.mainFrame ? readJson(dir('prefs.json'), {}) : {}; });
 handle('settings', async v => { const s = { recovery: true, ...readJson(dir('settings.json'), {}) }; if (v) { s.recovery = !!v.recovery; await writeJson(dir('settings.json'), s); if (!s.recovery) await fs.rm(dir('recovery'), { recursive: true, force: true }); } return s; });
 handle('keep', async (id, name, data) => { if (!ID.test(id)) throw new Error('잘못된 이름'); await fs.mkdir(dir('recovery'), { recursive: true }); await writeAtomic(dir('recovery', id + '.xlsx'), Buffer.from(data)); await writeJson(dir('recovery', id + '.json'), { name: String(name), at: Date.now() }); });
 handle('drop', async id => { if (!ID.test(id)) throw new Error('잘못된 이름'); for (const x of ['.json', '.xlsx']) await fs.rm(dir('recovery', id + x), { force: true }); });

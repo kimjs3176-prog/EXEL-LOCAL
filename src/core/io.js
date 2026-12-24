@@ -4,7 +4,7 @@ import * as XLSX from 'xlsx/xlsx.mjs';
 import * as cptable from 'xlsx/dist/cpexcel.full.mjs';
 import JSZip from 'jszip';
 import { Book } from './model.js';
-import { MAX_C, addr, parseRange, rangeAddr } from './refs.js';
+import { MAX_C, toFile, fromFile, addr, parseRange, rangeAddr } from './refs.js';
 import { Err, err, parseInput, display } from './value.js';
 
 XLSX.set_cptable?.(cptable);
@@ -103,7 +103,7 @@ function fromEx(cell) {
   if (raw != null && typeof raw === 'object' && !(raw instanceof Date)) {
     if (raw.formula || raw.sharedFormula) {
       const f = cell.formula;
-      if (f) o.f = f;
+      if (f) o.f = fromFile(f);
       o.v = conv(raw.result);
       if (raw.shareType === 'array') o.x = { formula: raw.formula, shareType: 'array', ref: raw.ref };
     } else { o.v = conv(raw); if (raw.richText || raw.hyperlink) o.x = raw; }
@@ -150,7 +150,7 @@ function readSheet(s, ws) {
 }
 function toEx(cell) {
   const res = cell.v instanceof Err ? (/^#(N\/A|REF!|VALUE!|DIV\/0!|NUM!|NAME\?|NULL!)$/.test(cell.v.e) ? { error: cell.v.e } : undefined) : cell.v ?? undefined;
-  if (cell.f != null) return cell.x ? { ...cell.x, result: res } : { formula: cell.f, result: res };
+  if (cell.f != null) return cell.x ? { ...cell.x, result: res } : { formula: toFile(cell.f), result: res };
   return cell.x ?? res ?? null;
 }
 function writeSheet(book, s) {
@@ -228,7 +228,7 @@ function loadSheetJS(book, data, opt = {}, textMode = false) {
       if (textMode && typeof x.v === 'string') cell = importText(x.v.replace(/\u00a0/g, ' ').trim());
       else {
         cell = { v: x.t === 'e' ? err(XLSX.SSF ? ({ 0: '#NULL!', 7: '#DIV/0!', 15: '#VALUE!', 23: '#REF!', 29: '#NAME?', 36: '#NUM!', 42: '#N/A' })[x.v] || '#N/A' : '#N/A') : x.v ?? null };
-        if (x.f) cell.f = x.f;
+        if (x.f) cell.f = fromFile(x.f);
         if (x.z && x.z !== 'General') { cell.s = { numFmt: x.z }; if (base && typeof cell.v === 'number' && XLSX.SSF.is_date(x.z)) cell.v += base; }
       }
       if (cell) (s.rows[r] || (s.rows[r] = []))[c] = cell;
