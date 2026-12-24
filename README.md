@@ -4,16 +4,24 @@
 
 ## 실행
 
-1. [`ExcelLocal.html`](ExcelLocal.html)을 내려받습니다. (파일을 연 뒤 **Download raw file** 버튼)
-2. 더블클릭하면 Chrome 또는 Edge에서 열립니다.
+[Releases](https://github.com/kimjs3176-prog/exel-local/releases)에서 하나를 골라 내려받습니다.
 
-필요한 파일은 이것 하나뿐입니다. USB나 내부망으로 옮겨도 됩니다.
+| 파일 | 용도 |
+|---|---|
+| `ExcelLocal-Setup-x.y.z.exe` | 설치용. 관리자 권한이 필요 없고, 엑셀 파일 우클릭 메뉴에 '엑셀 로컬로 열기'가 생깁니다. 기본 프로그램은 바꾸지 않습니다. |
+| `ExcelLocal-Portable-x.y.z.exe` | 무설치용. USB에 넣어 바로 실행합니다. 켤 때 압축을 푸느라 설치용보다 느립니다. |
+| [`ExcelLocal.html`](ExcelLocal.html) | 브라우저용. EXE 실행이 막힌 PC에서 Chrome·Edge로 엽니다. |
+
+Windows 10 이상(64비트)에서 동작합니다. 코드 서명이 없어 처음 실행할 때 Windows SmartScreen 경고가 나올 수 있습니다.
+
+EXE에만 있는 기능: 연 파일에 바로 저장(덮어쓰기 전 원본 백업), 다른 이름으로 저장, 최근 파일, 다른 곳에서 파일이 바뀌면 경고, 비정상 종료 뒤 작업 복구.
 
 ## 완전 로컬 처리
 
-- 파일은 브라우저 메모리에서만 처리됩니다. 서버, 외부 스크립트, 웹 글꼴, 사용 기록 수집이 없습니다.
+- 파일은 이 PC 안에서만 처리됩니다. 서버, 외부 스크립트, 웹 글꼴, 사용 기록 수집이 없습니다.
 - HTML에 든 보안 정책(CSP)이 `connect-src 'none'`이라 통신 요청 자체를 브라우저가 막습니다.
-- 창을 닫으면 저장하지 않은 내용은 남지 않습니다.
+- EXE는 브라우저 엔진 단계에서도 외부 접속을 막습니다. 백업, 최근 파일 목록, 비정상 종료 대비 임시 보관본은 이 PC의 `%APPDATA%\exel-local`에만 저장되며, 임시 보관은 도움말에서 끌 수 있습니다.
+- 브라우저용은 창을 닫으면 저장하지 않은 내용이 남지 않습니다.
 
 ## 업무 도구
 
@@ -51,6 +59,9 @@ npm ci
 npm run build   # ExcelLocal.html 생성
 npm test        # 계산·매칭·파일 입출력
 npm run test:e2e  # 브라우저 조작 (playwright 필요)
+npm start       # 데스크톱 앱으로 실행
+npm run test:desktop  # 데스크톱 기능 (playwright 필요)
+npm run dist    # release/에 Windows EXE 생성 (Windows에서 실행)
 ```
 
-`src/core`는 화면과 무관한 로직, `src/ui`는 화면입니다. 포함된 오픈소스는 [THIRD_PARTY.txt](THIRD_PARTY.txt)에 있습니다.
+`src/core`는 화면과 무관한 로직, `src/ui`는 화면, `electron`은 EXE 본체입니다. `main`에 합쳐지면 GitHub Actions가 Windows에서 EXE를 만들고 시험한 뒤 새 버전을 Releases에 올립니다. 포함된 오픈소스는 [THIRD_PARTY.txt](THIRD_PARTY.txt)에 있습니다.

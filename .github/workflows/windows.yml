@@ -1,0 +1,56 @@
+name: Windows EXE
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci
+      - run: npx install-electron
+      - run: npm install --no-save --ignore-scripts playwright@1
+      - run: npm test
+      - run: npm run dist
+      - name: 소스 상태 데스크톱 검증
+        run: npm run test:desktop
+      - name: 무설치 EXE 검증
+        shell: pwsh
+        run: node test/exe.mjs (Get-Item release/ExcelLocal-Portable-*.exe).FullName
+      - name: 설치 → 실행 → 제거 검증
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\ExcelLocalApp"
+          Start-Process (Get-Item release/ExcelLocal-Setup-*.exe).FullName -ArgumentList '/S', "/D=$dir" -Wait
+          if (!(Test-Path "$dir\ExcelLocal.exe")) { throw '설치되지 않음' }
+          $key = 'HKCU:\Software\Classes\SystemFileAssociations\.xlsx\shell\ExcelLocal'
+          if (!(Test-Path $key)) { throw '우클릭 메뉴가 등록되지 않음' }
+          node test/exe.mjs "$dir\ExcelLocal.exe"; if ($LASTEXITCODE) { exit 1 }
+          Start-Process (Get-Item "$dir\Uninstall*.exe").FullName -ArgumentList '/S', "_?=$dir" -Wait
+          if (Test-Path $key) { throw '제거 뒤에도 우클릭 메뉴가 남음' }
+      - uses: actions/upload-artifact@v4
+        with: { name: ExcelLocal-Windows, path: release/*.exe, if-no-files-found: error }
+  release:
+    # main에 합쳐지면 package.json 버전으로 내려받기 페이지를 만든다. 이미 있는 버전은 건너뛴다.
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: ExcelLocal-Windows, path: release }
+      - env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          v="v$(node -p "require('./package.json').version")"
+          if gh release view "$v" >/dev/null 2>&1; then echo "$v 이미 있음"; exit 0; fi
+          (cd release && sha256sum *.exe > SHA256SUMS.txt)
+          gh release create "$v" release/* ExcelLocal.html --target "$GITHUB_SHA" --title "엑셀 로컬 $v" --notes "설치용(Setup) 또는 무설치용(Portable) EXE 중 하나를 내려받아 실행하세요. 인터넷 연결이 필요 없습니다."
