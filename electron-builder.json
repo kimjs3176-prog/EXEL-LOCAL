@@ -1,0 +1,13 @@
+{
+  "appId": "kr.local.excellocal",
+  "productName": "ExcelLocal",
+  "copyright": "ExcelLocal",
+  "directories": { "output": "release", "buildResources": "assets" },
+  "files": ["ExcelLocal.html", "THIRD_PARTY.txt", "electron/**", "assets/icon.png", "package.json"],
+  "electronLanguages": ["ko", "en-US"],
+  "publish": null,
+  "electronFuses": { "runAsNode": false, "enableNodeOptionsEnvironmentVariable": false, "enableNodeCliInspectArguments": false, "onlyLoadAppFromAsar": true },
+  "win": { "icon": "assets/icon.ico", "target": [{ "target": "nsis", "arch": ["x64"] }, { "target": "portable", "arch": ["x64"] }] },
+  "nsis": { "artifactName": "ExcelLocal-Setup-${version}.exe", "oneClick": false, "perMachine": false, "allowElevation": false, "allowToChangeInstallationDirectory": true, "shortcutName": "엑셀 로컬", "include": "assets/installer.nsh", "installerLanguages": ["ko_KR"], "language": "1042", "deleteAppDataOnUninstall": true },
+  "portable": { "artifactName": "ExcelLocal-Portable-${version}.exe" }
+}

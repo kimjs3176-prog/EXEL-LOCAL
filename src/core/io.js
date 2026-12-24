@@ -47,12 +47,18 @@ export async function openFile(name, buf) {
         console.warn('ExcelJS 읽기 실패, 값 위주로 다시 읽음', e);
         book.sheets = []; book.names.clear();
         loadSheetJS(book, u8);
-        book.notes.push('이 파일은 구조가 특이해 값·수식 위주로 열었습니다. 글꼴·색 등 일부 서식이 빠져 있습니다.');
+        book.notes.push('이 파일은 구조가 특이해 값·수식 위주로 열었습니다. 글꼴·색 등 일부 서식이 빠져 있습니다.'); book.lossy = true;
       }
       const lost = [[/^xl\/charts\//, '차트'], [/^xl\/pivotTables\//, '피벗 테이블'], [/^xl\/vbaProject/, '매크로'], [/^xl\/(slicers|timelines)\//, '슬라이서'], [/^xl\/(ctrlProps|activeX)\//, '양식 컨트롤'], [/^xl\/externalLinks\//, '외부 파일 연결']]
         .filter(([re]) => files.some(f => re.test(f))).map(x => x[1]);
       const defs = [...(await z.file('xl/workbook.xml').async('string')).matchAll(/<definedName [^>]*?name="([^"]+)"/g)].map(m => m[1].toLowerCase());
       if (book.wb && defs.some(n => !n.startsWith('_xlnm') && !book.names.has(n))) lost.push('일부 이름 정의');
+      // 그림만 있는 도면은 보존되지만 도형·글상자·스파크라인은 저장 과정에서 사라진다
+      const has = async (re, t) => { for (const f of files) if (re.test(f) && t.test(await z.file(f).async('string'))) return true; return false; };
+      if (await has(/^xl\/drawings\/drawing\d+\.xml$/, /<xdr:(sp|cxnSp|grpSp)[ >]/)) lost.push('도형');
+      if (await has(/^xl\/worksheets\/sheet\d+\.xml$/, /sparklineGroup/)) lost.push('스파크라인');
+      if (files.some(f => /^xl\/threadedComments\//.test(f))) lost.push('메모 대화');
+      if (lost.length) book.lossy = true;
       if (lost.length) book.notes.push(`이 파일의 ${lost.join(', ')}은(는) 저장본에 포함되지 않습니다. 원본을 덮어쓰지 말고 새 이름으로 저장하세요.`);
     } else if (z.file('xl/workbook.bin') || z.file('content.xml')) loadSheetJS(book, u8);
     else throw new Error('엑셀 파일이 아닙니다.');

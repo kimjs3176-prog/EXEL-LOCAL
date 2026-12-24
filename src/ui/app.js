@@ -1,4 +1,4 @@
-import { h, toast, menu, dialog, confirmBox, promptBox, closeMenus, fmt } from './dom.js';
+import { h, fill, toast, menu, dialog, confirmBox, promptBox, closeMenus, fmt } from './dom.js';
 import { Grid } from './grid.js';
 import { Tools } from './tools.js';
 import { Book } from '../core/model.js';
@@ -9,6 +9,8 @@ import { detectHeader } from '../core/table.js';
 import { FUNCTIONS } from '../core/formula.js';
 import { samples } from './samples.js';
 
+/** EXE로 실행할 때만 존재한다(electron/preload.cjs). 웹 버전에서는 undefined */
+const native = window.native;
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 class App {
   constructor() {
@@ -25,12 +27,12 @@ class App {
     this.fmtSel = h('select', { 'aria-label': '표시 형식', title: '표시 형식', onchange: e => { const f = e.target.value; e.target.selectedIndex = 0; need(() => this.grid.style('표시 형식', s => { const { numFmt, ...o } = s; return f === 'General' ? o : { ...o, numFmt: f }; }))(); this.grid.focus(); } }, [['', '표시 형식'], ['General', '일반'], ['#,##0', '1,234'], ['#,##0.00', '1,234.00'], ['0%', '12%'], ['0.0%', '12.3%'], ['yyyy-mm-dd', '2024-01-05'], ['yyyy"년" m"월" d"일"', '2024년 1월 5일'], ['@', '텍스트']].map(([v, t]) => h('option', { value: v }, t)));
     this.side = h('nav.side', { 'aria-label': '열린 파일' }); this.main = h('div.gridbox'); this.tabs = h('div.sheettabs'); this.status = h('div.status'); this.msg = h('span'); this.note = h('div.note', { hidden: true });
     document.body.append(h('header.top', h('div.bar',
-      h('strong.brand', '엑셀 로컬'), b('열기', '엑셀·CSV 파일 열기 (Ctrl+O)', () => this.file.click(), '.primary'), b('새 문서', '빈 문서', () => { const k = new Book('새 문서.xlsx'); k.addSheet('Sheet1'); this.addBook(k); }), b('저장', '엑셀 파일로 저장 (Ctrl+S)', need(() => this.save())), b('CSV', '현재 시트를 CSV로 저장', need(() => this.saveBlob(this.sheet.name + '.csv', toCSV(this.sheet), 'text/csv'))), h('i'),
+      h('strong.brand', '엑셀 로컬'), b('열기', '엑셀·CSV 파일 열기 (Ctrl+O)', () => this.pick(), '.primary'), b('새 문서', '빈 문서', () => { const k = new Book('새 문서.xlsx'); k.addSheet('Sheet1'); this.addBook(k); }), b('저장', '엑셀 파일로 저장 (Ctrl+S)', need(() => this.save())), native && b('다른 이름으로', '다른 이름으로 저장 (Ctrl+Shift+S)', need(() => this.save(true))), b('CSV', '현재 시트를 CSV로 저장', need(() => this.saveBlob(this.sheet.name + '.csv', toCSV(this.sheet), 'text/csv'))), h('i'),
       this.undoB, this.redoB, h('i'), b(h('b', '가'), '굵게 (Ctrl+B)', need(() => this.bold())), color('채우기', '배경색', c => this.grid.style('배경색', ({ fill, ...s }) => c ? { ...s, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + c } } } : s), ['', 'FFF2B3', 'FAD7D0', 'D5EBD8', 'D3E4F5', 'E5DDF3', 'E3E6E8', 'F2A65A', 'E4675A', '58A87A', '4B8ECB']), color('글자색', '글자색', c => this.grid.style('글자색', s => { const { color, ...f } = s.font || {}; return { ...s, font: c ? { ...f, color: { argb: 'FF' + c } } : f }; }), ['', '000000', 'C0392B', '1F6FB2', '1E7B4B', '7A4FB0', '7F8C8D']), this.fmtSel, b('병합', '선택한 칸 병합/해제', need(() => this.mergeCells())), h('i'),
       b('오름차순', '선택한 열 기준 오름차순 정렬', need(() => this.sort(false))), b('내림차순', '선택한 열 기준 내림차순 정렬', need(() => this.sort(true))), b('필터', '머리글에 필터 켜기/끄기', need(() => this.toggleFilter())), b('틀 고정', '선택한 칸의 위·왼쪽 고정', need(() => this.freeze())), b('찾기', '찾기·바꾸기 (Ctrl+F)', need(() => this.find())), h('span.sp'), b('도움말', '사용법', () => this.help())),
       h('div.tools', { role: 'toolbar', 'aria-label': '업무 도구' }, tool('값 가져오기', '다른 표에서 찾아 채우기', 'lookup'), tool('교차 검증', '여러 표의 차이 찾기', 'compare'), tool('시트 합치기', '여러 파일을 한 표로', 'merge'), tool('중복 찾기', '같거나 비슷한 자료', 'dedupe'), tool('집계표', '항목별 합계·건수', 'aggregate'), tool('데이터 정리', '공백·날짜·번호 형식', 'clean'), tool('시트 나누기', '값별로 시트·파일', 'split')),
       h('div.fbar', this.name, h('span', '='), this.fx)), h('main', this.side, h('div.work', this.note, this.main, this.tabs)), h('footer.foot', this.msg, h('span.sp'), this.status), this.file);
-    this.welcome = h('div.welcome', h('h1', '엑셀 파일을 여기에 끌어다 놓으세요'), h('p', '여러 파일을 한꺼번에 열 수 있습니다. 파일은 이 컴퓨터 안에서만 처리되며 어디로도 전송되지 않습니다.'), h('div', h('button.primary', { onclick: () => this.file.click() }, '파일 열기'), h('button', { onclick: () => samples().forEach((k, i) => this.addBook(k, i === 0)) }, '예제로 둘러보기')), h('small', 'xlsx, xlsm, xls, xlsb, ods, csv, tsv'));
+    this.welcome = h('div.welcome', h('h1', '엑셀 파일을 여기에 끌어다 놓으세요'), h('p', '여러 파일을 한꺼번에 열 수 있습니다. 파일은 이 컴퓨터 안에서만 처리되며 어디로도 전송되지 않습니다.'), h('div', h('button.primary', { onclick: () => this.pick() }, '파일 열기'), h('button', { onclick: () => samples().forEach((k, i) => this.addBook(k, i === 0)) }, '예제로 둘러보기')), h('small', 'xlsx, xlsm, xls, xlsb, ods, csv, tsv'));
     this.main.append(this.welcome);
     this.grid = new Grid(this.main, { select: () => this.onSelect(), change: () => this.changed(), editing: v => { if (document.activeElement !== this.fx) this.fx.value = v; }, copied: t => { this.msg.textContent = t || ''; }, context: (x, y, k) => this.context(x, y, k), filterMenu: (c, r) => this.filterMenu(c, r) });
     this.grid.sc.hidden = true; this.paint();
@@ -38,31 +40,86 @@ class App {
     addEventListener('beforeunload', e => { this.grid.commit(); if (this.books.some(k => k.dirty)) e.preventDefault(); });
     addEventListener('dragover', e => { e.preventDefault(); if (e.dataTransfer.types.includes('Files')) document.body.classList.add('drop'); });
     addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
-    addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('drop'); if (e.dataTransfer.files.length) this.open([...e.dataTransfer.files]); });
+    addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('drop'); if (e.dataTransfer.files.length) this.open([...e.dataTransfer.files].map(f => native?.pathOf(f) || f)); });
+    if (native) this.desktop();
   }
   get sheet() { return this.grid.sheet; }
 
   /* ----- 파일 ----- */
   async open(files) {
     let first = true;
-    for (const f of files) {
+    for (let f of files) {
+      const path = typeof f === 'string' ? f : null;
+      if (path) {
+        const old = this.books.find(b => b.path && b.path.toLowerCase() === path.toLowerCase());
+        if (old) { this.show(old, old.last || old.sheets[0]); first = false; continue; }
+        f = { name: path.split(/[\\/]/).pop() };
+      }
       this.msg.textContent = `${f.name} 여는 중…`; document.body.classList.add('busy');
       await new Promise(r => setTimeout(r, 20));
-      try { this.addBook(await openFile(f.name, await f.arrayBuffer()), first); first = false; } catch (e) { console.error(e); toast(`${f.name}: ${e.message || '열 수 없습니다'}`, 'error'); }
+      try { const src = path ? await native.read(path) : null, b = await openFile(f.name, src ? src.data : await f.arrayBuffer()); if (src) { b.path = src.path; b.mtime = src.mtime; } this.addBook(b, first); first = false; } catch (e) { console.error(e); toast(`${f.name}: ${e.message || '열 수 없습니다'}`, 'error'); }
     }
     document.body.classList.remove('busy'); this.msg.textContent = '';
+    if (native) this.recents();
+  }
+  async pick() { if (!native) return this.file.click(); try { const l = await native.open(); if (l.length) await this.open(l); } catch (e) { toast(e.message, 'error'); } }
+
+  /* ----- EXE 전용 ----- */
+  async desktop() {
+    this.recentBox = h('div.recent'); this.welcome.append(this.recentBox); await this.recents();
+    const saved = await native.recovery().catch(() => []);
+    if (saved.length) await new Promise(done => dialog('저장하지 못한 작업이 있습니다', h('div', h('p.msg', '지난번에 프로그램이 비정상적으로 종료되었습니다. 자동 보관된 작업을 복구할 수 있습니다.'), h('ul', saved.map(x => h('li', `${x.name} — ${new Date(x.at).toLocaleString('ko-KR')}`)))), [
+      ['버리기', async c => { if (await confirmBox('복구 자료 버리기', '보관된 작업을 지우면 되돌릴 수 없습니다.', '버리기')) { for (const x of saved) await native.drop(x.id).catch(() => {}); c(); } }],
+      ['복구하기', async c => { for (const x of saved) try { const b = await openFile(x.name.replace(/\.[^.]+$/, '') + '.xlsx', x.data); b.name = b.name.replace(/\.xlsx$/, '_복구.xlsx'); b.dirty = true; b.rid = x.id; this.addBook(b); } catch (e) { toast(`${x.name}: ${e.message}`, 'error'); } c(); }, 'primary']], { onclose: done }));
+    this.settings = await native.settings().catch(() => ({ recovery: false }));
+    native.onFiles(l => this.open(l));
+    setInterval(() => this.keepAll(), 60000);
+  }
+  async recents() {
+    const l = await native.recents().catch(() => []);
+    fill(this.recentBox, l.length ? [h('h2', '최근 파일'), l.map(x => h('button', { title: x.path, onclick: () => this.open([x.path]) }, h('b', x.name), h('small', x.dir))), h('button.link', { onclick: async () => { await native.forget(); this.recents(); } }, '목록 지우기')] : null);
+  }
+  /** 바뀐 문서를 복구용으로 보관한다. 입력 중이거나 저장 중이면 건너뛴다. */
+  async keepAll(now = false) {
+    if (!this.settings?.recovery || this.saving || this.grid.editing) return;
+    this.saving = true;
+    try {
+      for (const b of this.books) {
+        const mark = b.undo[b.undo.length - 1];
+        if (!b.dirty || (!now && b.kept === mark && b.rid)) continue;
+        b.rid ||= `${Date.now().toString(36)}-${b.id}`;
+        await native.keep(b.rid, b.name, await saveXlsx(b)); b.kept = mark;
+        if (!b.dirty || !this.books.includes(b)) await native.drop(b.rid);
+      }
+    } catch (e) { console.warn('자동 보관 실패', e); } finally { this.saving = false; }
+  }
+  async release(b) { if (native && b.rid) { const id = b.rid; b.rid = null; b.kept = undefined; await native.drop(id).catch(() => {}); } }
+  async saveNative(b, as) {
+    const mark = b.undo[b.undo.length - 1]; let p = !as && b.path && !b.lossy && /\.xlsx$/i.test(b.path) ? b.path : null, r;
+    const picked = !p;
+    if (!p) { p = await native.pick(b.name.replace(/\.[^.]+$/, '') + (b.lossy && b.path ? '_수정' : '') + '.xlsx', b.path); if (!p) return; }
+    const data = await saveXlsx(b);
+    if (picked) r = await native.write(p, data);
+    else {
+      r = await native.save(p, data, b.mtime, false);
+      if (r.changed) { if (!(await confirmBox('파일이 바뀌었습니다', `'${b.name}'을(를) 연 뒤에 다른 곳에서 이 파일을 수정했습니다. 지금 내용으로 덮어쓸까요? (기존 파일은 백업됩니다)`, '덮어쓰기'))) return; r = await native.save(p, data, null, true); }
+    }
+    Object.assign(b, { path: r.path, name: r.name, mtime: r.mtime, lossy: false, saved: true });
+    if (b.undo[b.undo.length - 1] === mark) { b.dirty = false; await this.release(b); }
+    this.paint(); this.recents(); toast(`저장했습니다: ${r.path}`);
   }
   addBook(b, show = true) { let n = b.name, i = 2; while (this.books.some(x => x.name === n)) n = b.name.replace(/(\.[^.]+)?$/, ` (${i++})$1`); b.name = n; this.books.push(b); if (show || !this.book) this.show(b, b.sheets[0]); else this.paint(); }
   show(b, s) { this.book = b; b.last = s; this.welcome.hidden = true; this.grid.setSheet(b, s); this.paint(); }
   async close(b) {
     if (b.dirty && !(await confirmBox('파일 닫기', `'${b.name}'에 저장하지 않은 변경이 있습니다. 저장하지 않고 닫을까요?`, '저장 안 하고 닫기'))) return;
-    this.books.splice(this.books.indexOf(b), 1);
+    this.books.splice(this.books.indexOf(b), 1); this.release(b);
     if (this.book === b) { const n = this.books[0]; if (n) this.show(n, n.last || n.sheets[0]); else { this.book = null; this.grid.setSheet(null, null); this.welcome.hidden = false; } }
     this.paint();
   }
   /** 저장 위치 선택 창을 지원하면 사용하고, 아니면 다운로드 폴더에 저장. data는 함수일 수 있다 */
   async saveBlob(name, data, type) {
     const make = async () => new Blob([typeof data === 'function' ? await data() : data], { type }), ext = /\.[^.]+$/.exec(name)[0];
+    if (native) { const p = await native.pick(name, this.book?.path); if (!p) return false; const r = await native.write(p, new Uint8Array(await (await make()).arrayBuffer())); toast(`저장했습니다: ${r.path}`); return r.name; }
     if (window.showSaveFilePicker && navigator.userActivation?.isActive !== false) {
       let hnd;
       try { hnd = await showSaveFilePicker({ suggestedName: name, types: [{ accept: { [type]: [ext] } }] }); } catch (e) { if (e.name === 'AbortError') return false; }
@@ -71,7 +128,13 @@ class App {
     const url = URL.createObjectURL(await make()), a = h('a', { href: url, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
     toast(`'${name}'을(를) 다운로드 폴더에 저장했습니다`); return name;
   }
-  async save() {
+  async save(as = false) {
+    if (native) {
+      while (this.saving) await new Promise(r => setTimeout(r, 50));
+      this.saving = true;
+      try { await this.saveNative(this.book, as); } catch (e) { console.error(e); toast('저장하지 못했습니다: ' + e.message, 'error'); } finally { this.saving = false; }
+      return;
+    }
     const b = this.book, name = b.name.replace(/\.[^.]+$/, '') + (b.saved || !b.wb ? '' : '_수정') + '.xlsx', v = b.undo.length; let top = b.undo[v - 1];
     try { const r = await this.saveBlob(name, () => { top = b.undo[b.undo.length - 1]; return saveXlsx(b); }, XLSX_MIME); if (r) { b.name = r; b.saved = true; if (b.undo[b.undo.length - 1] === top) b.dirty = false; this.paint(); } } catch (e) { console.error(e); toast('저장하지 못했습니다: ' + e.message, 'error'); }
   }
@@ -165,12 +228,14 @@ class App {
   }
   key(e) {
     if (!(e.ctrlKey || e.metaKey) || e.isComposing) return; const ed = this.grid.editing || (document.activeElement !== this.grid.ta && /INPUT|TEXTAREA/.test(document.activeElement?.tagName));
-    const f = { KeyO: () => this.file.click(), KeyS: () => { this.grid.commit(); if (this.sheet) this.save(); }, KeyF: () => { this.grid.commit(); if (this.sheet) this.find(); }, ...(ed ? {} : { KeyZ: () => e.shiftKey ? this.redo() : this.undo(), KeyY: () => this.redo(), KeyB: () => this.sheet && this.bold() }) }[e.code];
+    const f = { KeyO: () => this.pick(), KeyS: () => { this.grid.commit(); if (this.sheet) this.save(e.shiftKey); }, KeyF: () => { this.grid.commit(); if (this.sheet) this.find(); }, ...(ed ? {} : { KeyZ: () => e.shiftKey ? this.redo() : this.undo(), KeyY: () => this.redo(), KeyB: () => this.sheet && this.bold() }) }[e.code];
     if (f) { e.preventDefault(); f(); }
   }
   help() {
-    dialog('사용법', h('div.help', h('h3', '이 프로그램은'), h('p', '파일을 이 컴퓨터의 브라우저 안에서만 처리합니다. 서버가 없고, 외부 통신은 보안 정책으로 차단되어 있어 인터넷이 끊긴 PC에서도 똑같이 동작합니다. 창을 닫으면 저장하지 않은 내용은 남지 않습니다.'),
+    dialog('사용법', h('div.help', h('h3', '이 프로그램은'), h('p', '파일을 이 컴퓨터 안에서만 처리합니다. 서버가 없고, 외부 통신은 보안 정책으로 차단되어 있어 인터넷이 끊긴 PC에서도 똑같이 동작합니다.' + (native ? '' : ' 창을 닫으면 저장하지 않은 내용은 남지 않습니다.')),
       h('h3', '값 가져오기'), h('p', "VLOOKUP처럼 다른 표에서 값을 찾아 채웁니다. '비슷해도 됨'을 고르면 오타, 띄어쓰기, ㈜·주식회사 차이가 있어도 찾고, 애매한 것은 후보를 보여 주어 직접 고르게 합니다."), h('h3', '교차 검증'), h('p', '기준 표와 여러 파일을 대조해 값이 다른 칸, 한쪽에만 있는 자료, 중복을 찾아 냅니다. 원본 칸은 노란색으로 표시됩니다.'),
+      native && [h('h3', '저장과 보관'), h('p', '저장을 누르면 연 파일에 바로 저장합니다. 덮어쓰기 전 원본은 백업 폴더에 최근 40개까지 남습니다. 차트·매크로처럼 저장본에서 빠지는 내용이 있는 파일은 항상 새 이름으로 저장합니다.'),
+        h('div.checks', h('label.check', h('input', { type: 'checkbox', checked: this.settings?.recovery, onchange: async e => { try { this.settings = await native.settings({ recovery: e.target.checked }); for (const b of this.books) b.rid = null; } catch (x) { toast(x.message, 'error'); } } }), '비정상 종료에 대비해 1분마다 이 PC에 임시 보관'), h('button', { onclick: () => native.backups().catch(e => toast(e.message, 'error')) }, '백업 폴더 열기'))],
       h('h3', '단축키'), h('dl', [['Enter / Tab', '아래 / 오른쪽 칸'], ['F2', '칸 내용 고치기'], ['Ctrl+Enter', '선택한 모든 칸에 입력'], ['Alt+Enter', '칸 안에서 줄바꿈'], ['Ctrl+방향키', '자료 끝으로'], ['Ctrl+D', '아래로 채우기'], ['Ctrl+Z / Y', '실행 취소 / 다시 실행'], ['Ctrl+F', '찾기·바꾸기']].map(([a, b]) => [h('dt', a), h('dd', b)])),
       h('h3', '알아 두세요'), h('ul', ['차트·피벗·매크로가 있는 파일은 그 부분이 저장본에서 빠집니다. 열 때 알려 드립니다.', '010, 00123처럼 0으로 시작하거나 16자리가 넘는 번호는 숫자로 바꾸지 않고 글자로 둡니다.', '행·열 삽입 등 구조 변경은 최근 15번까지 되돌릴 수 있습니다.'].map(x => h('li', x))), h('details', h('summary', `계산할 수 있는 함수 ${FUNCTIONS.length}개`), h('p', FUNCTIONS.join(', ')))), [['닫기', c => c(), 'primary']], { wide: true });
   }
