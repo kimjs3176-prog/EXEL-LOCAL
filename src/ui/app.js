@@ -1,0 +1,178 @@
+import { h, toast, menu, dialog, confirmBox, promptBox, closeMenus, fmt } from './dom.js';
+import { Grid } from './grid.js';
+import { Tools } from './tools.js';
+import { Book } from '../core/model.js';
+import { openFile, saveXlsx, toCSV, ACCEPT } from '../core/io.js';
+import { addr, rangeAddr, colName, MAX_R, MAX_C, parseRange } from '../core/refs.js';
+import { display, editText, plain, parseInput } from '../core/value.js';
+import { detectHeader } from '../core/table.js';
+import { FUNCTIONS } from '../core/formula.js';
+import { samples } from './samples.js';
+
+const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+class App {
+  constructor() {
+    this.books = []; this.book = null; this.tools = new Tools(this);
+    this.file = h('input', { type: 'file', multiple: true, accept: ACCEPT, hidden: true, onchange: e => { this.open([...e.target.files]); e.target.value = ''; } });
+    const b = (t, tip, fn, cls = '') => h('button' + cls, { type: 'button', title: tip, onclick: () => { this.grid.commit(); fn(); } }, t);
+    const need = fn => () => this.sheet ? fn() : toast('먼저 파일을 여세요', 'error');
+    const T = this.tools, tool = (t, d, k) => h('button', { type: 'button', title: d, onclick: () => { this.grid.commit(); need(() => T[k]())(); } }, h('b', t), h('small', d));
+    this.undoB = b('↶', '실행 취소 (Ctrl+Z)', () => this.undo()); this.redoB = b('↷', '다시 실행 (Ctrl+Y)', () => this.redo());
+    this.undoB.setAttribute('aria-label', '실행 취소'); this.redoB.setAttribute('aria-label', '다시 실행');
+    const color = (t, label, fn, colors) => b(t, label, need(() => { const r = event.target.getBoundingClientRect(); menu(r.left, r.bottom + 4, [h('div.swatches', colors.map(c => h('button', { title: c ? '#' + c : '없음', 'aria-label': c || '없음', style: { background: c ? '#' + c : '#fff' }, onclick: () => { closeMenus(); fn(c); this.grid.focus(); } }, c ? '' : '×')))]); }));
+    this.name = h('input.addr', { 'aria-label': '셀 주소', title: '주소를 입력하고 Enter를 누르면 이동합니다', onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); const q = parseRange(e.target.value); if (q && this.sheet && q.r2 < MAX_R && q.c2 < MAX_C) this.grid.selectRange(q.r1, q.c1, q.r2, q.c2); else toast('셀 주소를 확인하세요 (예: B12)', 'error'); this.grid.focus(); } } });
+    this.fx = h('input.fx', { 'aria-label': '수식 입력줄', spellcheck: false, onfocus: () => { if (this.sheet && !this.grid.editing) { const { ar, ac } = this.grid.sel; this.grid.editing = { r: ar, c: ac, sheet: this.sheet, book: this.book, keep: true }; this.grid.ta.value = this.fx.value; this.grid.draw(); } }, oninput: () => { this.grid.ta.value = this.fx.value; this.grid._placeInput(); }, onkeydown: e => { if (e.isComposing) return; if (e.key === 'Enter') { e.preventDefault(); this.grid.commit(); this.grid.focus(); this.grid.step(1, 0); } else if (e.key === 'Escape') { this.grid.cancel(); this.grid.focus(); } } });
+    this.fmtSel = h('select', { 'aria-label': '표시 형식', title: '표시 형식', onchange: e => { const f = e.target.value; e.target.selectedIndex = 0; need(() => this.grid.style('표시 형식', s => { const { numFmt, ...o } = s; return f === 'General' ? o : { ...o, numFmt: f }; }))(); this.grid.focus(); } }, [['', '표시 형식'], ['General', '일반'], ['#,##0', '1,234'], ['#,##0.00', '1,234.00'], ['0%', '12%'], ['0.0%', '12.3%'], ['yyyy-mm-dd', '2024-01-05'], ['yyyy"년" m"월" d"일"', '2024년 1월 5일'], ['@', '텍스트']].map(([v, t]) => h('option', { value: v }, t)));
+    this.side = h('nav.side', { 'aria-label': '열린 파일' }); this.main = h('div.gridbox'); this.tabs = h('div.sheettabs'); this.status = h('div.status'); this.msg = h('span'); this.note = h('div.note', { hidden: true });
+    document.body.append(h('header.top', h('div.bar',
+      h('strong.brand', '엑셀 로컬'), b('열기', '엑셀·CSV 파일 열기 (Ctrl+O)', () => this.file.click(), '.primary'), b('새 문서', '빈 문서', () => { const k = new Book('새 문서.xlsx'); k.addSheet('Sheet1'); this.addBook(k); }), b('저장', '엑셀 파일로 저장 (Ctrl+S)', need(() => this.save())), b('CSV', '현재 시트를 CSV로 저장', need(() => this.saveBlob(this.sheet.name + '.csv', toCSV(this.sheet), 'text/csv'))), h('i'),
+      this.undoB, this.redoB, h('i'), b(h('b', '가'), '굵게 (Ctrl+B)', need(() => this.bold())), color('채우기', '배경색', c => this.grid.style('배경색', ({ fill, ...s }) => c ? { ...s, fill: { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF' + c } } } : s), ['', 'FFF2B3', 'FAD7D0', 'D5EBD8', 'D3E4F5', 'E5DDF3', 'E3E6E8', 'F2A65A', 'E4675A', '58A87A', '4B8ECB']), color('글자색', '글자색', c => this.grid.style('글자색', s => { const { color, ...f } = s.font || {}; return { ...s, font: c ? { ...f, color: { argb: 'FF' + c } } : f }; }), ['', '000000', 'C0392B', '1F6FB2', '1E7B4B', '7A4FB0', '7F8C8D']), this.fmtSel, b('병합', '선택한 칸 병합/해제', need(() => this.mergeCells())), h('i'),
+      b('오름차순', '선택한 열 기준 오름차순 정렬', need(() => this.sort(false))), b('내림차순', '선택한 열 기준 내림차순 정렬', need(() => this.sort(true))), b('필터', '머리글에 필터 켜기/끄기', need(() => this.toggleFilter())), b('틀 고정', '선택한 칸의 위·왼쪽 고정', need(() => this.freeze())), b('찾기', '찾기·바꾸기 (Ctrl+F)', need(() => this.find())), h('span.sp'), b('도움말', '사용법', () => this.help())),
+      h('div.tools', { role: 'toolbar', 'aria-label': '업무 도구' }, tool('값 가져오기', '다른 표에서 찾아 채우기', 'lookup'), tool('교차 검증', '여러 표의 차이 찾기', 'compare'), tool('시트 합치기', '여러 파일을 한 표로', 'merge'), tool('중복 찾기', '같거나 비슷한 자료', 'dedupe'), tool('집계표', '항목별 합계·건수', 'aggregate'), tool('데이터 정리', '공백·날짜·번호 형식', 'clean'), tool('시트 나누기', '값별로 시트·파일', 'split')),
+      h('div.fbar', this.name, h('span', '='), this.fx)), h('main', this.side, h('div.work', this.note, this.main, this.tabs)), h('footer.foot', this.msg, h('span.sp'), this.status), this.file);
+    this.welcome = h('div.welcome', h('h1', '엑셀 파일을 여기에 끌어다 놓으세요'), h('p', '여러 파일을 한꺼번에 열 수 있습니다. 파일은 이 컴퓨터 안에서만 처리되며 어디로도 전송되지 않습니다.'), h('div', h('button.primary', { onclick: () => this.file.click() }, '파일 열기'), h('button', { onclick: () => samples().forEach((k, i) => this.addBook(k, i === 0)) }, '예제로 둘러보기')), h('small', 'xlsx, xlsm, xls, xlsb, ods, csv, tsv'));
+    this.main.append(this.welcome);
+    this.grid = new Grid(this.main, { select: () => this.onSelect(), change: () => this.changed(), editing: v => { if (document.activeElement !== this.fx) this.fx.value = v; }, copied: t => { this.msg.textContent = t || ''; }, context: (x, y, k) => this.context(x, y, k), filterMenu: (c, r) => this.filterMenu(c, r) });
+    this.grid.sc.hidden = true; this.paint();
+    addEventListener('keydown', e => this.key(e));
+    addEventListener('beforeunload', e => { this.grid.commit(); if (this.books.some(k => k.dirty)) e.preventDefault(); });
+    addEventListener('dragover', e => { e.preventDefault(); if (e.dataTransfer.types.includes('Files')) document.body.classList.add('drop'); });
+    addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
+    addEventListener('drop', e => { e.preventDefault(); document.body.classList.remove('drop'); if (e.dataTransfer.files.length) this.open([...e.dataTransfer.files]); });
+  }
+  get sheet() { return this.grid.sheet; }
+
+  /* ----- 파일 ----- */
+  async open(files) {
+    let first = true;
+    for (const f of files) {
+      this.msg.textContent = `${f.name} 여는 중…`; document.body.classList.add('busy');
+      await new Promise(r => setTimeout(r, 20));
+      try { this.addBook(await openFile(f.name, await f.arrayBuffer()), first); first = false; } catch (e) { console.error(e); toast(`${f.name}: ${e.message || '열 수 없습니다'}`, 'error'); }
+    }
+    document.body.classList.remove('busy'); this.msg.textContent = '';
+  }
+  addBook(b, show = true) { let n = b.name, i = 2; while (this.books.some(x => x.name === n)) n = b.name.replace(/(\.[^.]+)?$/, ` (${i++})$1`); b.name = n; this.books.push(b); if (show || !this.book) this.show(b, b.sheets[0]); else this.paint(); }
+  show(b, s) { this.book = b; b.last = s; this.welcome.hidden = true; this.grid.setSheet(b, s); this.paint(); }
+  async close(b) {
+    if (b.dirty && !(await confirmBox('파일 닫기', `'${b.name}'에 저장하지 않은 변경이 있습니다. 저장하지 않고 닫을까요?`, '저장 안 하고 닫기'))) return;
+    this.books.splice(this.books.indexOf(b), 1);
+    if (this.book === b) { const n = this.books[0]; if (n) this.show(n, n.last || n.sheets[0]); else { this.book = null; this.grid.setSheet(null, null); this.welcome.hidden = false; } }
+    this.paint();
+  }
+  /** 저장 위치 선택 창을 지원하면 사용하고, 아니면 다운로드 폴더에 저장. data는 함수일 수 있다 */
+  async saveBlob(name, data, type) {
+    const make = async () => new Blob([typeof data === 'function' ? await data() : data], { type }), ext = /\.[^.]+$/.exec(name)[0];
+    if (window.showSaveFilePicker && navigator.userActivation?.isActive !== false) {
+      let hnd;
+      try { hnd = await showSaveFilePicker({ suggestedName: name, types: [{ accept: { [type]: [ext] } }] }); } catch (e) { if (e.name === 'AbortError') return false; }
+      if (hnd) { const blob = await make(), w = await hnd.createWritable(); await w.write(blob); await w.close(); toast(`'${hnd.name}'(으)로 저장했습니다`); return hnd.name; }
+    }
+    const url = URL.createObjectURL(await make()), a = h('a', { href: url, download: name }); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 60000);
+    toast(`'${name}'을(를) 다운로드 폴더에 저장했습니다`); return name;
+  }
+  async save() {
+    const b = this.book, name = b.name.replace(/\.[^.]+$/, '') + (b.saved || !b.wb ? '' : '_수정') + '.xlsx', v = b.undo.length; let top = b.undo[v - 1];
+    try { const r = await this.saveBlob(name, () => { top = b.undo[b.undo.length - 1]; return saveXlsx(b); }, XLSX_MIME); if (r) { b.name = r; b.saved = true; if (b.undo[b.undo.length - 1] === top) b.dirty = false; this.paint(); } } catch (e) { console.error(e); toast('저장하지 못했습니다: ' + e.message, 'error'); }
+  }
+
+  /* ----- 화면 ----- */
+  paint() {
+    this.side.replaceChildren(h('h2', '열린 파일'), ...(this.books.length ? this.books.map(b => h('div.fileitem' + (b === this.book ? '.on' : ''), h('button.fname', { title: b.name, onclick: () => this.show(b, b.last || b.sheets[0]) }, (b.dirty ? '● ' : '') + b.name), h('button.x', { 'aria-label': b.name + ' 닫기', onclick: () => this.close(b) }, '×'), h('small', `시트 ${b.sheets.length}개`))) : [h('p.hint', '아직 없습니다')]));
+    const b = this.book;
+    this.tabs.replaceChildren(...(b ? [...b.sheets.map(s => h('button' + (s === this.sheet ? '.on' : ''), { onclick: () => this.show(b, s), ondblclick: () => this.rename(s), oncontextmenu: e => { e.preventDefault(); this.sheetMenu(e, s); } }, s.name)), h('button.add', { title: '시트 추가', 'aria-label': '시트 추가', onclick: () => { this.grid.commit(); const s = b.change('시트 추가', () => b.addSheet('Sheet' + (b.sheets.length + 1))); this.show(b, s); } }, '+')] : []));
+    this.undoB.disabled = !b?.undo.length; this.redoB.disabled = !b?.redo.length;
+    this.note.hidden = !b?.notes.length; if (b?.notes.length) this.note.replaceChildren(h('span', b.notes.join(' ')), h('button.x', { 'aria-label': '알림 닫기', onclick: () => { b.notes = []; this.paint(); this.grid.layout(); } }, '×'));
+    document.title = (b ? b.name + ' — ' : '') + '엑셀 로컬';
+  }
+  changed() { this.paint(); if (this.book?.unsupported.size) { toast(`계산할 수 없는 수식이 있어 이전 값을 그대로 두었습니다(점선 표시): ${[...this.book.unsupported].slice(0, 3).join(', ')}. 저장한 파일을 엑셀에서 열면 다시 계산됩니다.`, 'error'); this.book.unsupported.clear(); } }
+  refresh() { if (this.sheet) { this.grid.layout(); this.onSelect(); } this.paint(); }
+  onSelect() {
+    if (!this.sheet) { this.name.value = this.fx.value = this.status.textContent = ''; return; }
+    const v = this.grid.sel, s = this.sheet;
+    this.name.value = v.r2 === MAX_R - 1 ? `${colName(v.c1)}:${colName(v.c2)}` : v.c2 === MAX_C - 1 ? `${v.r1 + 1}:${v.r2 + 1}` : rangeAddr(v);
+    if (!this.grid.editing) this.fx.value = editText(s.get(v.ar, v.ac));
+    clearTimeout(this.st); this.st = setTimeout(() => {
+      let n = 0, k = 0, t = 0, lo = Infinity, hi = -Infinity; const c2 = Math.min(v.c2, s.maxC - 1);
+      for (const r of this.grid.rows()) for (let c = v.c1; c <= c2; c++) { const x = s.get(r, c)?.v; if (x == null || x === '') continue; k++; if (typeof x === 'number') { n++; t += x; if (x < lo) lo = x; if (x > hi) hi = x; } }
+      const f = x => (+x.toPrecision(12)).toLocaleString('ko-KR', { maximumFractionDigits: 4 }), shown = s.filter && s.filterHidden.size ? `필터: ${fmt(s.filter.r2 - s.filter.r1 - s.filterHidden.size)}행 표시 · ` : '';
+      this.status.textContent = shown + (k > 1 ? `개수 ${fmt(k)}` + (n ? ` · 합계 ${f(t)} · 평균 ${f(t / n)} · 최소 ${f(lo)} · 최대 ${f(hi)}` : '') : '');
+    }, 60);
+  }
+  async rename(s) { const n = await promptBox('시트 이름 바꾸기', '이름', s.name); if (n?.trim()) { this.book.renameSheet(s, n); this.refresh(); } }
+  sheetMenu(e, s) {
+    const b = this.book, i = b.sheets.indexOf(s), mv = d => { b.change('시트 이동', () => { b.sheets.splice(i, 1); b.sheets.splice(i + d, 0, s); }); this.paint(); };
+    menu(e.clientX, e.clientY - 150, [['이름 바꾸기', () => this.rename(s)], ['왼쪽으로', () => mv(-1), i > 0], ['오른쪽으로', () => mv(1), i < b.sheets.length - 1], ['복제', () => { const n = b.change('시트 복제', () => { const k = b.addSheet(s.name, s.rows.map(r => r && r.map(x => x?.x ? { v: x.v, s: x.s } : x))); k.merges = s.merges.slice(); k.colW = s.colW.slice(); k.rowH = new Map(s.rowH); k.freeze = s.freeze; return k; }); this.show(b, n); }], '-', ['삭제', async () => { if (await confirmBox('시트 삭제', `'${s.name}' 시트를 삭제할까요? 실행 취소로 되돌릴 수 있습니다.`, '삭제')) { b.change('시트 삭제', () => { b.sheets.splice(i, 1); }); this.show(b, b.sheets[Math.max(0, i - 1)]); } }, b.sheets.length > 1]]);
+  }
+  undo(redo) { const b = this.book, e = redo ? b?.redoOnce() : b?.undoOnce(); if (!e) return; const s = e.cells?.[0]?.s || this.sheet; this.show(b, b.sheets.includes(s) ? s : b.sheets[0]); this.msg.textContent = `${e.label} ${redo ? '다시 실행' : '취소'}`; }
+  redo() { this.undo(true); }
+  tryDo(fn) { try { fn(); this.refresh(); this.changed(); this.grid.focus(); } catch (e) { toast(e.message, 'error'); } }
+
+  /* ----- 편집 명령 ----- */
+  bold() { const { ar, ac } = this.grid.sel, on = !this.sheet.get(ar, ac)?.s?.font?.bold; this.grid.style('굵게', s => ({ ...s, font: { ...s.font, bold: on } })); }
+  context(x, y, k) {
+    const g = this.grid, s = this.sheet, v = g.sel, b = this.book, span = (a, z) => { const o = []; for (let i = a; i <= z; i++) o.push(i); return o; }, nr = v.r2 === MAX_R - 1 ? 0 : v.r2 - v.r1 + 1, nc = v.c2 === MAX_C - 1 ? 0 : v.c2 - v.c1 + 1;
+    const hide = (set, l, on) => this.tryDo(() => b.change(on ? '숨기기' : '숨김 해제', () => l.forEach(i => on ? set.add(i) : set.delete(i))));
+    const row = nr ? [[`위에 ${nr}행 삽입`, () => this.tryDo(() => b.insert(s, 'r', v.r1, nr))], [`아래에 ${nr}행 삽입`, () => this.tryDo(() => b.insert(s, 'r', v.r2 + 1, nr))], ['행 삭제', () => this.tryDo(() => b.remove(s, 'r', g.rows(false)))], ['행 숨기기', () => hide(s.hiddenRows, span(v.r1, v.r2), true)], ['행 숨김 해제', () => hide(s.hiddenRows, span(Math.max(0, v.r1 - 1), v.r2 + 1), false)]] : [];
+    const col = nc ? [[`왼쪽에 ${nc}열 삽입`, () => this.tryDo(() => b.insert(s, 'c', v.c1, nc))], [`오른쪽에 ${nc}열 삽입`, () => this.tryDo(() => b.insert(s, 'c', v.c2 + 1, nc))], ['열 삭제', () => this.tryDo(() => b.remove(s, 'c', span(v.c1, v.c2)))], ['열 숨기기', () => hide(s.hiddenCols, span(v.c1, v.c2), true)], ['열 숨김 해제', () => hide(s.hiddenCols, span(Math.max(0, v.c1 - 1), v.c2 + 1), false)], ['열 너비 맞춤', () => g.autofit(span(v.c1, v.c2))]] : [];
+    menu(x, y, [['복사', () => { g.focus(); document.execCommand('copy'); }], ['내용 지우기', () => g.clear()], ['아래로 채우기 (Ctrl+D)', () => g.fillDown()], '-', ...(k === 'c' ? col : k === 'r' ? row : [...row.slice(0, 3), '-', ...col.slice(0, 3)])]);
+  }
+  mergeCells() { const v = this.grid.sel, s = this.sheet, hit = m => m.r2 >= v.r1 && m.r1 <= v.r2 && m.c2 >= v.c1 && m.c1 <= v.c2; if (v.r2 === MAX_R - 1 || v.c2 === MAX_C - 1) return toast('행·열 전체는 병합할 수 없습니다', 'error');
+    const un = s.merges.some(hit); if (!un && v.r1 === v.r2 && v.c1 === v.c2) return toast('두 칸 이상 선택하세요', 'error');
+    const go = () => this.tryDo(() => this.book.change(un ? '병합 해제' : '병합', () => { s.merges = s.merges.filter(m => !hit(m)); if (!un) { s.merges.push({ r1: v.r1, c1: v.c1, r2: v.r2, c2: v.c2 }); for (let r = v.r1; r <= v.r2; r++) for (let c = v.c1; c <= v.c2; c++) if ((r !== v.r1 || c !== v.c1) && s.get(r, c)) s._set(r, c, s.get(r, c).s ? { v: null, s: s.get(r, c).s } : undefined); } }));
+    let lose = 0; if (!un) for (let r = v.r1; r <= v.r2; r++) for (let c = v.c1; c <= v.c2; c++) if ((r !== v.r1 || c !== v.c1) && s.get(r, c)?.v != null) lose++;
+    if (lose) confirmBox('셀 병합', `왼쪽 위 칸의 값만 남고 ${lose}칸의 값이 지워집니다.`, '병합').then(y => y && go()); else go(); }
+  sort(desc) {
+    const g = this.grid, s = this.sheet, v = g.sel, u = s.used(); let r1, r2, c1 = 0, c2 = u.cols - 1;
+    if (v.r2 > v.r1 && v.r2 !== MAX_R - 1 && v.c2 !== MAX_C - 1 && v.c2 > v.c1) { r1 = v.r1; r2 = Math.min(v.r2, u.rows - 1); c1 = v.c1; c2 = v.c2; }
+    else { r1 = (s.filter ? s.filter.r1 : detectHeader(s)) + 1; r2 = u.rows - 1; while (r2 > r1 && s.rows[r2]?.some(x => typeof x?.v === 'string' && /^(합계|총계|총합계|계)$/.test(x.v.replace(/\s/g, '')))) r2--; }
+    if (r2 <= r1) return toast('정렬할 자료가 없습니다', 'error');
+    this.tryDo(() => { this.book.sort(s, r1, r2, c1, c2, [{ c: v.ac, desc }]); if (s.filter) this.applyFilter(); toast(`${r1 + 1}~${r2 + 1}행을 ${colName(v.ac)}열 기준 ${desc ? '내림차순' : '오름차순'}으로 정렬했습니다`); });
+  }
+  freeze() { const s = this.sheet, v = this.grid.sel; this.book.change('틀 고정', () => { s.freeze = s.freeze.r || s.freeze.c ? { r: 0, c: 0 } : v.ar || v.ac ? { r: Math.min(v.ar, 30), c: Math.min(v.ac, 20) } : { r: 1, c: 0 }; }); this.refresh(); toast(s.freeze.r || s.freeze.c ? `위 ${s.freeze.r}행, 왼쪽 ${s.freeze.c}열을 고정했습니다` : '틀 고정을 해제했습니다'); }
+  toggleFilter() {
+    const s = this.sheet, u = s.used(); if (!u.rows) return toast('자료가 없습니다', 'error');
+    this.book.change('필터', () => { if (s.filter) { s.filter = null; s.filterHidden = new Set(); } else { const r = this.grid.sel.ar && s.rows[this.grid.sel.ar]?.filter(x => typeof x?.v === 'string').length > 1 && this.grid.sel.ar < 20 ? this.grid.sel.ar : detectHeader(s); s.filter = { r1: r, c1: 0, r2: u.rows - 1, c2: u.cols - 1, sel: {} }; } }); this.refresh();
+  }
+  applyFilter() { const s = this.sheet, f = s.filter, o = new Set(), l = Object.entries(f.sel); f.r2 = Math.max(f.r2, s.used().rows - 1); if (l.length) for (let r = f.r1 + 1; r <= f.r2; r++) if (l.some(([c, set]) => !set.has(display(s.get(r, +c))))) o.add(r); s.filterHidden = o; }
+  filterMenu(c, rect) {
+    const s = this.sheet, f = s.filter, m = new Map(), other = Object.entries(f.sel).filter(([k]) => +k !== c);
+    if (s.hiddenRows.size) { for (const r of [...s.hiddenRows]) if (r > f.r1 && r <= f.r2) s.hiddenRows.delete(r); } // 원본 필터로 숨어 있던 행은 새 조건으로 다시 판단
+    for (let r = f.r1 + 1; r <= Math.max(f.r2, s.used().rows - 1); r++) if (other.every(([k, set]) => set.has(display(s.get(r, +k))))) { const t = display(s.get(r, c)); m.set(t, (m.get(t) || 0) + 1); }
+    const all = [...m].sort((a, b) => a[0].localeCompare(b[0], 'ko', { numeric: true })), on = new Set(all.map(x => x[0]).filter(t => !f.sel[c] || f.sel[c].has(t))), q = h('input', { type: 'search', placeholder: '검색', 'aria-label': '필터 검색' }), list = h('div.flist');
+    const vis = () => all.filter(([t]) => t.toLowerCase().includes(q.value.toLowerCase()));
+    const paint = () => { const l = vis(); list.replaceChildren(h('label.check', h('input', { type: 'checkbox', checked: l.every(([t]) => on.has(t)), onchange: e => { l.forEach(([t]) => e.target.checked ? on.add(t) : on.delete(t)); paint(); } }), h('b', '모두 선택')), ...l.slice(0, 500).map(([t, n]) => h('label.check', h('input', { type: 'checkbox', checked: on.has(t), onchange: e => { e.target.checked ? on.add(t) : on.delete(t); } }), h('span', t || '(빈칸)'), h('small', fmt(n)))), l.length > 500 ? h('small', '항목이 많습니다. 검색으로 좁혀 보세요') : ''); };
+    q.addEventListener('input', () => { on.clear(); vis().forEach(([t]) => on.add(t)); paint(); }); paint();
+    const set = v => { closeMenus(); this.tryDo(() => this.book.change('필터', () => { const sel = { ...f.sel }; if (v) sel[c] = v; else delete sel[c]; s.filter = { ...s.filter, sel }; this.applyFilter(); })); };
+    menu(rect.left, rect.bottom + 2, [h('div.fmenu', q, list, h('div.row', h('button', { onclick: () => set(null) }, '해제'), h('button.primary', { onclick: () => on.size ? set(on.size === all.length ? null : new Set(on)) : toast('하나 이상 선택하세요', 'error') }, '적용')))]); q.focus();
+    q.addEventListener('keydown', e => { if (e.key === 'Escape') { closeMenus(); this.grid.focus(); } else if (e.key === 'Enter' && !e.isComposing && on.size) set(new Set(on)); });
+  }
+  find() {
+    const q = h('input', { type: 'text', 'aria-label': '찾을 내용' }), r = h('input', { type: 'text', 'aria-label': '바꿀 내용' }), list = h('div'), sc = { all: false, cs: false, whole: false }; let hits = [];
+    const run = () => {
+      hits = []; const n = x => sc.cs ? x : x.toLowerCase(), t = n(q.value); if (!t) { list.replaceChildren(); return; }
+      for (const { b, s } of sc.all ? this.tools.sheets() : [{ b: this.book, s: this.sheet }]) s.rows.forEach((row, i) => row?.forEach((x, c) => { if (!x || (x.v == null && x.f == null)) return; const a = n(display(x)), p = n(plain(x)); if (sc.whole ? a === t || p === t : a.includes(t) || p.includes(t)) hits.push({ b, s, r: i, c, x }); }));
+      list.replaceChildren(h('p.msg', `${fmt(hits.length)}칸을 찾았습니다`), hits.length ? h('div.tablewrap', h('table.click', h('tbody', hits.slice(0, 200).map(k => h('tr', { tabIndex: 0, onclick: () => { d.close(); this.show(k.b, k.s); this.grid.select(k.r, k.c); } }, h('td', sc.all ? `${k.b.name} / ${k.s.name}` : k.s.name), h('td', addr(k.r, k.c)), h('td', display(k.x))))))) : '');
+    };
+    const ck = (t, k) => h('label.check', h('input', { type: 'checkbox', onchange: e => { sc[k] = e.target.checked; run(); } }), t);
+    q.addEventListener('input', run);
+    const d = dialog('찾기·바꾸기', h('div', h('label.field', h('span', '찾을 내용'), q), h('label.field', h('span', '바꿀 내용'), r), h('div.checks', ck('열린 모든 파일에서', 'all'), ck('대소문자 구분', 'cs'), ck('칸 전체 일치', 'whole')), list), [['닫기', c => c()], ['모두 바꾸기', () => {
+      run(); const re = new RegExp(q.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), sc.cs ? 'g' : 'gi'), by = new Map(); let n = 0, f = 0;
+      for (const k of hits) { if (k.x.f != null) { f++; continue; } const o = plain(k.x), v = o.replace(re, () => r.value); if (v === o) continue; if (!by.has(k.b)) by.set(k.b, []); by.get(k.b).push({ s: k.s, r: k.r, c: k.c, cell: typeof k.x.v === 'number' ? parseInput(v, k.x) : v === '' ? (k.x.s && { v: null, s: k.x.s }) : { v, ...(k.x.s && { s: k.x.s }) } }); n++; }
+      for (const [b, l] of by) b.edit('바꾸기', l); this.refresh(); run(); toast(`${fmt(n)}칸을 바꿨습니다${f ? ` (수식 ${f}칸은 제외)` : ''}`);
+    }, 'primary']]);
+    q.focus();
+  }
+  key(e) {
+    if (!(e.ctrlKey || e.metaKey) || e.isComposing) return; const ed = this.grid.editing || (document.activeElement !== this.grid.ta && /INPUT|TEXTAREA/.test(document.activeElement?.tagName));
+    const f = { KeyO: () => this.file.click(), KeyS: () => { this.grid.commit(); if (this.sheet) this.save(); }, KeyF: () => { this.grid.commit(); if (this.sheet) this.find(); }, ...(ed ? {} : { KeyZ: () => e.shiftKey ? this.redo() : this.undo(), KeyY: () => this.redo(), KeyB: () => this.sheet && this.bold() }) }[e.code];
+    if (f) { e.preventDefault(); f(); }
+  }
+  help() {
+    dialog('사용법', h('div.help', h('h3', '이 프로그램은'), h('p', '파일을 이 컴퓨터의 브라우저 안에서만 처리합니다. 서버가 없고, 외부 통신은 보안 정책으로 차단되어 있어 인터넷이 끊긴 PC에서도 똑같이 동작합니다. 창을 닫으면 저장하지 않은 내용은 남지 않습니다.'),
+      h('h3', '값 가져오기'), h('p', "VLOOKUP처럼 다른 표에서 값을 찾아 채웁니다. '비슷해도 됨'을 고르면 오타, 띄어쓰기, ㈜·주식회사 차이가 있어도 찾고, 애매한 것은 후보를 보여 주어 직접 고르게 합니다."), h('h3', '교차 검증'), h('p', '기준 표와 여러 파일을 대조해 값이 다른 칸, 한쪽에만 있는 자료, 중복을 찾아 냅니다. 원본 칸은 노란색으로 표시됩니다.'),
+      h('h3', '단축키'), h('dl', [['Enter / Tab', '아래 / 오른쪽 칸'], ['F2', '칸 내용 고치기'], ['Ctrl+Enter', '선택한 모든 칸에 입력'], ['Alt+Enter', '칸 안에서 줄바꿈'], ['Ctrl+방향키', '자료 끝으로'], ['Ctrl+D', '아래로 채우기'], ['Ctrl+Z / Y', '실행 취소 / 다시 실행'], ['Ctrl+F', '찾기·바꾸기']].map(([a, b]) => [h('dt', a), h('dd', b)])),
+      h('h3', '알아 두세요'), h('ul', ['차트·피벗·매크로가 있는 파일은 그 부분이 저장본에서 빠집니다. 열 때 알려 드립니다.', '010, 00123처럼 0으로 시작하거나 16자리가 넘는 번호는 숫자로 바꾸지 않고 글자로 둡니다.', '행·열 삽입 등 구조 변경은 최근 15번까지 되돌릴 수 있습니다.'].map(x => h('li', x))), h('details', h('summary', `계산할 수 있는 함수 ${FUNCTIONS.length}개`), h('p', FUNCTIONS.join(', ')))), [['닫기', c => c(), 'primary']], { wide: true });
+  }
+}
+window.app = new App();

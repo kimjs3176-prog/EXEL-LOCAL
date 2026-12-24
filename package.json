@@ -1,0 +1,20 @@
+{
+  "name": "exel-local",
+  "version": "1.0.0",
+  "private": true,
+  "description": "인터넷 없이 브라우저에서 바로 실행되는 엑셀 편집·교차검증·유사매칭 프로그램",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:e2e": "node test/e2e.mjs"
+  },
+  "dependencies": {
+    "exceljs": "4.4.0",
+    "jszip": "3.10.2",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}
