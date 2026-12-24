@@ -1,10 +1,12 @@
 // EXE 본체 검증. EXE=경로 를 주면 패키징된 실행 파일을, 없으면 소스 상태를 실행한다.
 import { createRequire } from 'node:module';
-import { mkdtemp, readFile, readdir, writeFile, utimes, mkdir } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, writeFile, utimes, mkdir, rm } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import http from 'node:http';
+import { createHash } from 'node:crypto';
 import assert from 'node:assert/strict';
 import ExcelJS from 'exceljs';
 import JSZip from 'jszip';
@@ -48,4 +50,17 @@ await p.keyboard.press('Control+o'); await opened(p, 2); await edit(p, 'B2', '9'
 assert.equal(path.basename(await a.evaluate(() => globalThis.offered)), '매크로_수정.xlsx'); assert.ok(before.equals(await readFile(m))); await p.evaluate(async () => { app.book.dirty = false; await app.close(app.book); }); await opened(p, 1); console.log('통과 매크로 파일 원본 보호');
 await edit(p, 'B2', '5'); await a.evaluate(({ dialog, BrowserWindow }) => { globalThis.asked = 0; dialog.showMessageBoxSync = () => { globalThis.asked++; return 0; }; BrowserWindow.getAllWindows()[0].close(); }); await p.waitForTimeout(500); assert.equal(await a.evaluate(() => globalThis.asked), 1); assert.equal(await p.evaluate(() => app.books.length), 1); console.log('통과 닫을 때 저장 확인');
 await p.evaluate(async () => { app.book.dirty = false; await app.close(app.book); }); await p.waitForSelector('.recent button'); assert.ok((await p.textContent('.recent')).includes('신청 현황.xlsx')); if (process.env.SHOTS) await p.screenshot({ path: path.join(process.env.SHOTS, 'exe-start.png') }); console.log('통과 최근 파일');
-await a.close(); assert.deepEqual(errors, []); console.log('데스크톱 검증 완료', EXE || '(소스)');
+await a.close();
+// 자동 업데이트: 받아서 알리고, 저장 안 한 문서가 있으면 멈추고, 닫을 때 설치 프로그램을 부른다
+if (!EXE) {
+  const body = Buffer.from('new'), hash = createHash('sha256').update(body).digest('hex'); let hits = 0;
+  const srv = http.createServer((q, r) => { hits++; r.end(q.url.endsWith('.txt') ? ['Setup', 'Portable'].map(k => `${hash}  ExcelLocal-${k}-99.0.0.exe`).join('\n') : body); }); await new Promise(r => srv.listen(0, '127.0.0.1', r)); srv.unref();
+  const use = kind => { env.EXCEL_LOCAL_UPDATE = JSON.stringify({ kind, base: `http://127.0.0.1:${srv.address().port}` }); }, ran = path.join(data, 'ran.json');
+  use('setup'); [a, p] = await run(f1); await opened(p, 1); await p.waitForSelector('.upd >> text=지금 업데이트'); if (process.env.SHOTS) await p.screenshot({ path: path.join(process.env.SHOTS, 'exe-update.png') });
+  await edit(p, 'B2', '6'); await a.evaluate(({ dialog }) => { globalThis.asked = 0; dialog.showMessageBoxSync = () => { globalThis.asked++; return 0; }; }); await p.click('.upd >> text=지금 업데이트'); await p.waitForTimeout(700); assert.equal(await a.evaluate(() => globalThis.asked), 1); assert.ok(!existsSync(ran));
+  await p.evaluate(() => { app.book.dirty = false; }); let gone = new Promise(r => a.process().once('exit', r)); await p.click('.upd >> text=지금 업데이트').catch(() => {}); await gone; assert.deepEqual(JSON.parse(await readFile(ran)), ['ExcelLocal-Setup-99.0.0.exe', '--updated', '/S', '--force-run']); await rm(ran); console.log('통과 업데이트 받아 설치 시작');
+  [a, p] = await run(); await p.waitForSelector('.upd >> text=지금 업데이트'); await p.click('text=도움말'); if (process.env.SHOTS) { await p.locator('.help h3:text-is("업데이트")').scrollIntoViewIfNeeded(); await p.screenshot({ path: path.join(process.env.SHOTS, 'exe-update-help.png') }); } await p.click('label:has-text("닫을 때 설치")'); await p.waitForFunction(() => app.settings.update === false); await a.close(); assert.ok(!existsSync(ran)); const n = hits;
+  [a, p] = await run(); await p.waitForTimeout(1500); assert.equal(hits, n); assert.equal(await p.evaluate(async () => (await native.settings()).recovery), true); await a.close(); console.log('통과 업데이트 끄면 접속하지 않음');
+  use('portable'); [a, p] = await run(); await p.click('text=도움말'); await p.click('text=지금 확인'); await p.waitForSelector('.help >> text=새 버전 99.0.0이 있습니다'); await p.click('dialog footer >> text=닫기'); await p.click('.upd >> text=새 버전 받기'); await p.waitForSelector('.upd >> text=같은 폴더에 받았습니다'); assert.ok(existsSync(path.join(data, 'ExcelLocal-Portable-99.0.0.exe'))); await a.close(); console.log('통과 무설치본 새 버전 받기');
+}
+assert.deepEqual(errors, []); console.log('데스크톱 검증 완료', EXE || '(소스)');

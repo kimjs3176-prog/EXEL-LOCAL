@@ -82,9 +82,20 @@ class App {
     if (saved.length) await new Promise(done => dialog('저장하지 못한 작업이 있습니다', h('div', h('p.msg', '지난번에 프로그램이 비정상적으로 종료되었습니다. 자동 보관된 작업을 복구할 수 있습니다.'), h('ul', saved.map(x => h('li', `${x.name} — ${new Date(x.at).toLocaleString('ko-KR')}`)))), [
       ['버리기', async c => { if (await confirmBox('복구 자료 버리기', '보관된 작업을 지우면 되돌릴 수 없습니다.', '버리기')) { for (const x of saved) await native.drop(x.id).catch(() => {}); c(); } }],
       ['복구하기', async c => { for (const x of saved) try { const b = await openFile(x.name.replace(/\.[^.]+$/, '') + '.xlsx', x.data); b.name = b.name.replace(/\.xlsx$/, '_복구.xlsx'); b.dirty = true; b.rid = x.id; this.addBook(b); } catch (e) { toast(`${x.name}: ${e.message}`, 'error'); } c(); }, 'primary']], { onclose: done }));
-    this.settings = await native.settings().catch(() => ({ recovery: false }));
+    this.settings = await native.settings().catch(() => ({ recovery: false, update: false }));
+    this.updBar = h('div.note.upd', { hidden: true, role: 'status' }); this.note.before(this.updBar);
+    native.onUpdate(x => this.updateState(x)); this.about = await native.about().catch(() => ({})); if (this.about.state) this.updateState(this.about.state);
     native.onFiles(l => this.open(l));
     setInterval(() => this.keepAll(), 60000);
+  }
+  updateText(x) { return { checking: '새 버전을 확인하는 중입니다', latest: '최신 버전입니다', downloading: `새 버전 ${x.version}을 받는 중입니다 (${x.percent || 0}%)`, ready: `새 버전 ${x.version}이 준비되었습니다`, available: `새 버전 ${x.version}이 있습니다`, saved: `새 버전 ${x.version}을 같은 폴더에 받았습니다. 다음부터 새 파일을 실행하세요`, error: `업데이트하지 못했습니다: ${x.message}`, unsupported: '이 실행 방식은 자동 업데이트를 지원하지 않습니다' }[x.state] || ''; }
+  /** 받는 중·최신·오류는 도움말에만 보이고, 할 일이 있을 때만 위쪽 띠로 알린다 */
+  updateState(x) {
+    this.upd = x; if (this.updLine?.isConnected) this.updLine.textContent = this.updateText(x);
+    const act = { ready: '지금 업데이트', available: '새 버전 받기' }[x.state], show = act || x.state === 'saved';
+    if (!show) { this.updBar.hidden = true; return; }
+    const go = async e => { const b = e.target; b.disabled = true; try { await native.applyUpdate(); } catch (er) { toast(er.message, 'error'); } b.disabled = false; if (this.upd.state === 'error') toast(this.updateText(this.upd), 'error'); };
+    fill(this.updBar, h('span', this.updateText(x) + (x.state === 'ready' ? (this.settings?.update ? '. 프로그램을 닫으면 설치됩니다' : '') : '')), act && h('button.primary', { onclick: go }, act), h('button', { onclick: () => { this.updBar.hidden = true; } }, '닫기')); this.updBar.hidden = false;
   }
   async recents() {
     const l = await native.recents().catch(() => []);
@@ -243,10 +254,11 @@ class App {
     if (f) { e.preventDefault(); f(); }
   }
   help() {
-    dialog('사용법', h('div.help', h('h3', '이 프로그램은'), h('p', '파일을 이 컴퓨터 안에서만 처리합니다. 서버가 없고, 외부 통신은 보안 정책으로 차단되어 있어 인터넷이 끊긴 PC에서도 똑같이 동작합니다.' + (native ? '' : ' 창을 닫으면 저장하지 않은 내용은 남지 않습니다.')),
+    dialog('사용법', h('div.help', h('h3', '이 프로그램은'), h('p', '파일을 이 컴퓨터 안에서만 처리합니다. 서버가 없고, 화면의 외부 통신은 보안 정책으로 차단되어 있어 인터넷이 끊긴 PC에서도 똑같이 동작합니다.' + (native ? ' 새 버전 확인 때만 GitHub에 접속하며, 이때 파일 내용이나 이름은 보내지 않습니다.' : ' 창을 닫으면 저장하지 않은 내용은 남지 않습니다.')),
       h('h3', '값 가져오기'), h('p', "VLOOKUP처럼 다른 표에서 값을 찾아 채웁니다. '비슷해도 됨'을 고르면 오타, 띄어쓰기, ㈜·주식회사 차이가 있어도 찾고, 애매한 것은 후보를 보여 주어 직접 고르게 합니다."), h('h3', '일괄 계산'), h('p', '모든 행에 같은 함수를 한 번에 적용합니다. 준비된 계산을 고르거나 [수량]*[단가]처럼 열 이름으로 식을 직접 쓸 수 있고, 여러 시트·파일에도 똑같이 적용합니다. 자주 쓰는 식은 이름을 붙여 저장해 두세요.'), h('h3', '교차 검증'), h('p', '기준 표와 여러 파일을 대조해 값이 다른 칸, 한쪽에만 있는 자료, 중복을 찾아 냅니다. 원본 칸은 노란색으로 표시됩니다.'),
       native && [h('h3', '저장과 보관'), h('p', '저장을 누르면 연 파일에 바로 저장합니다. 덮어쓰기 전 원본은 백업 폴더에 최근 40개까지 남습니다. 차트·매크로처럼 저장본에서 빠지는 내용이 있는 파일은 항상 새 이름으로 저장합니다.'),
-        h('div.checks', h('label.check', h('input', { type: 'checkbox', checked: this.settings?.recovery, onchange: async e => { try { this.settings = await native.settings({ recovery: e.target.checked }); for (const b of this.books) b.rid = null; } catch (x) { toast(x.message, 'error'); } } }), '비정상 종료에 대비해 1분마다 이 PC에 임시 보관'), h('button', { onclick: () => native.backups().catch(e => toast(e.message, 'error')) }, '백업 폴더 열기'))],
+        h('div.checks', h('label.check', h('input', { type: 'checkbox', checked: this.settings?.recovery, onchange: async e => { try { this.settings = await native.settings({ recovery: e.target.checked }); for (const b of this.books) b.rid = null; } catch (x) { toast(x.message, 'error'); } } }), '비정상 종료에 대비해 1분마다 이 PC에 임시 보관'), h('button', { onclick: () => native.backups().catch(e => toast(e.message, 'error')) }, '백업 폴더 열기')),
+        h('h3', '업데이트'), h('p', `지금 버전은 ${this.about?.version || ''}입니다. `, this.updLine = h('span', this.updateText(this.upd || {}))), this.about?.kind && h('div.checks', h('label.check', h('input', { type: 'checkbox', checked: this.settings?.update, onchange: async e => { try { this.settings = await native.settings({ update: e.target.checked }); } catch (x) { toast(x.message, 'error'); } } }), this.about.kind === 'setup' ? '새 버전을 자동으로 받아 프로그램을 닫을 때 설치' : '새 버전이 나오면 알리기'), h('button', { onclick: () => native.checkUpdate().catch(e => toast(e.message, 'error')) }, '지금 확인'))],
       h('h3', '단축키'), h('dl', [['Enter / Tab', '아래 / 오른쪽 칸'], ['F2', '칸 내용 고치기'], ['Ctrl+Enter', '선택한 모든 칸에 입력'], ['Alt+Enter', '칸 안에서 줄바꿈'], ['Ctrl+방향키', '자료 끝으로'], ['Ctrl+D', '아래로 채우기'], ['Ctrl+Z / Y', '실행 취소 / 다시 실행'], ['Ctrl+F', '찾기·바꾸기']].map(([a, b]) => [h('dt', a), h('dd', b)])),
       h('h3', '알아 두세요'), h('ul', ['차트·피벗·매크로가 있는 파일은 그 부분이 저장본에서 빠집니다. 열 때 알려 드립니다.', '010, 00123처럼 0으로 시작하거나 16자리가 넘는 번호는 숫자로 바꾸지 않고 글자로 둡니다.', '서식, 병합, 틀 고정 같은 기능은 오른쪽 위 전체 기능 보기를 누르면 나옵니다.', '같은 양식의 파일에는 지난번 설정이 자동으로 채워집니다. 열 이름만 기억하고 자료는 저장하지 않습니다.', '행·열 삽입 등 구조 변경은 최근 15번까지 되돌릴 수 있습니다.'].map(x => h('li', x))), h('details', h('summary', `계산할 수 있는 함수 ${FUNCTIONS.length}개`), h('p', FUNCTIONS.join(', ')))), [['닫기', c => c(), 'primary']], { wide: true });
   }
